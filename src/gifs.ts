@@ -125,6 +125,26 @@ export interface RainScene {
 /** Folder (under the gif folder) of the cat rain clips. */
 export const RAIN_DIR = 'cat_thunderstorm_event';
 
+/** Folder (under the gif folder) of the mafia characters' cutscene clips. */
+export const MAFIA_DIR = 'cat_mafia_three_clips';
+
+/**
+ * One mafia character's cutscene, played when a bounty begins. Clips are absolute file paths.
+ * light_on's last frame is idle's and folder_up's first.
+ */
+export interface MafiaScene {
+  key: string;
+  /** Starts dark, the lamp flickers on. Shown once. */
+  lightOn: string;
+  /** The character at the desk, breathing. Loops. */
+  idle: string;
+  /** The folder of papers slides up. Shown once. */
+  folderUp: string;
+  lightOnMs: number;
+  idleMs: number;
+  folderUpMs: number;
+}
+
 // File names relative to the gif folder, with "/" separators (as in the repo).
 
 /** A surfing cat's intro, loop and return. */
@@ -135,6 +155,11 @@ export function surfFiles(prefix: string): string[] {
 /** A rain cat's enter, loop and exit. */
 export function rainFiles(prefix: string): string[] {
   return [`${RAIN_DIR}/${prefix}_rain_enter.gif`, `${RAIN_DIR}/${prefix}_rain.gif`, `${RAIN_DIR}/${prefix}_rain_exit.gif`];
+}
+
+/** A mafia character's light on, idle and folder up (`key`: "jeremy", "lucianjr"). */
+export function mafiaFiles(key: string): string[] {
+  return [`${MAFIA_DIR}/${key}_01_light_on.gif`, `${MAFIA_DIR}/${key}_02_idle.gif`, `${MAFIA_DIR}/${key}_03_folder_up.gif`];
 }
 
 /** The shared storm: rain starts, empty storm, rain clears. */
@@ -242,6 +267,27 @@ export function rainScene(extensionPath: string, gifDir = defaultDir(extensionPa
     emptyMs: empty.ms,
     clearMs: clear.ms,
     nyanMs: nyan,
+  };
+}
+
+/** Mafia character `key`'s cutscene clips in `gifDir`, or undefined if any is missing. */
+export function mafiaScene(gifDir: string, key: string): MafiaScene | undefined {
+  if (!/^[a-z0-9]+$/.test(key)) {
+    return undefined;
+  }
+  const c = clips(gifDir, mafiaFiles(key));
+  if (!c) {
+    return undefined;
+  }
+  const [lightOn, idle, folderUp] = c;
+  return {
+    key,
+    lightOn: lightOn.file,
+    idle: idle.file,
+    folderUp: folderUp.file,
+    lightOnMs: lightOn.ms,
+    idleMs: idle.ms,
+    folderUpMs: folderUp.ms,
   };
 }
 

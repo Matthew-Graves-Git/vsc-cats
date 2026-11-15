@@ -2,8 +2,41 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { appendLog, BrowserStatus, DiscordBrowser, DiscordEvent, MinigameForm } from './discordBrowser';
-import { CatWindow, minimizeWithSetting, removeOldWindowFiles, TerminalMessage, VIEW_TYPE } from './catWindow';
-import { RainCat, rainCats, rainScene, rainSet, RainScene, sceneFiles, SurfSet, surfSet } from './gifs';
+import {
+  CatnipCutscene,
+  CatnipPageMessage,
+  CatWindow,
+  minimizeWithSetting,
+  removeOldWindowFiles,
+  TerminalMessage,
+  VIEW_TYPE,
+} from './catWindow';
+import {
+  addCatch,
+  allDone,
+  boardData,
+  CatnipView,
+  classify,
+  isActive,
+  mafiaKey,
+  markDone,
+  isViewPerks,
+  MenuPage,
+  menuPage,
+  PerksData,
+  perksData,
+  Quest,
+  questFromView,
+} from './catnip';
+import {
+  TEST_BEGIN_VIEW,
+  TEST_NO_PERKS_VIEW,
+  TEST_NOTE_VIEW,
+  TEST_PERK_CHOICE_VIEW,
+  TEST_PERKS_VIEW,
+  testQuest as makeTestQuest,
+} from './testCatnip';
+import { mafiaFiles, mafiaScene, RainCat, rainCats, rainScene, rainSet, RainScene, sceneFiles, SurfSet, surfSet } from './gifs';
 import { GifSync } from './gifSync';
 import { parseCatch, parseLateCatchers, sameName, spawnCaption, spawnTitle, spawnType, spawnWord } from './catText';
 import { OwnerLock } from './lock';
@@ -70,6 +103,42 @@ let gifStatus: vscode.Disposable | undefined;
 /** A rain started before its storm clips were downloaded; they are on their way. */
 let sceneWait = false;
 
+// ---- catnip (src/catnip.ts) ----
+/** The quest, in globalState: every VS Code window sees it, and it outlives restarts. */
+const QUEST_KEY = 'catnipQuest';
+/** The perks as Cat Bot last showed them (PerksData), so the perks sheet needn't run /catnip. */
+const PERKS_KEY = 'catnipPerks';
+/** How long to wait for Cat Bot's answer to /catnip or one of its buttons. */
+const CATNIP_REPLY_MS = 15_000;
+/** A View Perks button this recent is pressed as it is; an older one gets a fresh /catnip first. */
+const PERKS_BUTTON_MS = 5 * 60_000;
+/**
+ * Why /catnip was run: 'open' (the paw, no quest) and 'begin' (a Begin button) show a running
+ * quest on the bounty sheet and store it; 'payUp' (PAY UP) shows Cat Bot's menu on the member
+ * sheet and leaves the stored progress alone; 'perks' (the perks sheet's fetch) presses View Perks
+ * on the menu that comes back, and only the perks sheet shows anything.
+ */
+let catnipMode: 'open' | 'begin' | 'payUp' | 'perks' = 'open';
+/** The latest Mafia view's View Perks button, and when it was seen. */
+let perksButton: { id: string; index: number; label: string; at: number } | undefined;
+/** Test Catnip's perks (never stored). */
+let testPerks: PerksData | null = null;
+/** Which catnip screen the window shows ('none': closed). Notes never cover the board. */
+let catnipScreen: 'none' | 'loading' | 'board' | 'folder' = 'none';
+/** The latest Mafia page: its character and rank stay on the folder under perk pages and notes. */
+let lastMafia: MenuPage | undefined;
+/** When the user pressed Begin Bounties: with "(3h total)", when the quest ends. */
+let catnipBegunAt: number | undefined;
+/** The begin screen's character (name, picture, quote) as Begin Bounties was pressed: the cutscene's. */
+let catnipBegunFrom: MenuPage['tab'] | undefined;
+/** The longest the board waits for the cutscene's clips to download before it shows without them. */
+const CUTSCENE_WAIT_MS = 2_500;
+let catnipTimer: NodeJS.Timeout | undefined;
+/** A Test Catnip screen is up: nothing reaches Discord or the stored quest until the paw is used. */
+let catnipTest = false;
+/** Test Catnip's quest (never stored), when its screen has one. */
+let testQuest: Quest | undefined;
+
 const cfg = () => vscode.workspace.getConfiguration('catYoink');
 
 export function activate(context: vscode.ExtensionContext) {
@@ -88,6 +157,7 @@ export function activate(context: vscode.ExtensionContext) {
   panel.setCount(context.globalState.get<number>('catCount', 0));
   panel.onYoink = () => void yoink();
   panel.onTerminal = (m) => void onTerminalMessage(m);
+  panel.onCatnip = (m) => void onCatnipMessage(m);
   gifSync.onProgress = (done, total) => {
     gifStatus?.dispose();
     gifStatus =
@@ -126,6 +196,7 @@ export function activate(context: vscode.ExtensionContext) {
   });
   reg('catYoink.testTerminal', testTerminal);
   reg('catYoink.testRain', testRain);
+  reg('catYoink.testCatnip', testCatnip);
   reg('catYoink.menu', menu);
   reg('catYoink.checkUpdates', () => checkForUpdates(ctx, true));
 
@@ -160,6 +231,7 @@ export function activate(context: vscode.ExtensionContext) {
  */
 export async function deactivate(reloading = false): Promise<void> {
   clearBonus();
+  clearTimeout(catnipTimer);
   stopTestRain?.();
   gifSync?.dispose();
   gifStatus?.dispose();
@@ -424,6 +496,10 @@ async function onDiscordEvent(e: DiscordEvent) {
       return startRain(!!e.existing);
     case 'rainEnd':
       return endRain();
+    case 'catnipView':
+      return onCatnipView(e.id, e.view);
+    case 'bountyDone':
+      return onBountyDone(e.title);
   }
 }
 
@@ -537,6 +613,7 @@ function countCatch(type: string) {
   void ctx.globalState.update('catCount', count);
   panel.setCount(count);
   lastCatch = { at: Date.now(), type };
+  bountyCatch(type);
 }
 
 function onCaught(text: string, firstAuthor: string | undefined) {
@@ -547,6 +624,9 @@ function onCaught(text: string, firstAuthor: string | undefined) {
   const type = c.type ?? active.type ?? 'cat';
   const who = c.who ?? 'Someone';
   if (!active.yoinked) {
+    if (isMe(c.who)) {
+      bountyCatch(type); // typed "cat" in Discord itself: still counts for the catnip bounties
+    }
     resolveTooSlow(`${who} caught the ${type}.`);
     return;
   }
@@ -842,4 +922,360 @@ function testRain() {
     panel.idle();
     stopTestRain = undefined;
   });
+}
+
+// ---------- catnip: the mafia folder (member, bounties, perks) ----------
+//
+// The paw (top-left of the cat window) shows the stored quest on the folder without asking
+// Discord. With no quest running it runs /catnip and shows Cat Bot's menu on the member sheet;
+// Begin Bounties there starts a quest, which is stored and from then on tracked from the user's
+// catches (src/catnip.ts mirrors Cat Bot's rules). The perks are kept from the last time Cat Bot
+// showed them; the perks sheet only asks again when there are none or the user refreshes.
+
+const storedQuest = (): Quest | undefined => ctx.globalState.get<Quest>(QUEST_KEY);
+const saveQuest = (q: Quest | undefined): Thenable<void> => ctx.globalState.update(QUEST_KEY, q);
+const storedPerks = (): PerksData | null => ctx.globalState.get<PerksData>(PERKS_KEY) ?? null;
+
+function onCatnipMessage(m: CatnipPageMessage) {
+  switch (m.type) {
+    case 'catnipOpen':
+      return catnipOpen();
+    case 'catnipPayUp':
+      if (catnipTest) {
+        // Test screens never reach Discord: the folder as it would come back.
+        lastMafia = menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia');
+        return showFolder(lastMafia);
+      }
+      return runCatnip('payUp');
+    case 'catnipPerks':
+      return catnipPerks(m.refresh === true);
+    case 'catnipButton':
+      return catnipButton(m.id ?? '', m.index ?? -1, m.label ?? '');
+    case 'catnipClose':
+      catnipScreen = 'none';
+      clearTimeout(catnipTimer);
+      return;
+  }
+}
+
+/** The paw: the running quest's board, or Cat Bot's menu (/catnip) when none is running. */
+async function catnipOpen() {
+  catnipTest = false;
+  testQuest = undefined;
+  catnipMode = 'open';
+  panel.catnipPerks(storedPerks()); // the user's own (a Test Catnip screen may have shown others)
+  const q = storedQuest();
+  if (isActive(q, Date.now())) {
+    showBoard(q);
+    return;
+  }
+  if (q) {
+    await saveQuest(undefined); // its time ran out
+  }
+  await runCatnip('open');
+}
+
+/**
+ * The perks sheet: the kept perks, or (none kept, or `refresh`) Cat Bot's: its View Perks button,
+ * pressed as it is if the menu was seen just now, else on a fresh /catnip (onCatnipView).
+ */
+async function catnipPerks(refresh: boolean) {
+  if (catnipTest) {
+    if (refresh) {
+      testPerks = testPerks ?? perksData(TEST_PERKS_VIEW, Date.now());
+      testPerks = { ...testPerks, savedAt: Date.now() };
+    }
+    panel.catnipPerks(testPerks);
+    return;
+  }
+  const kept = storedPerks();
+  if (kept && !refresh) {
+    panel.catnipPerks(kept);
+    return;
+  }
+  const b = perksButton;
+  if (b && Date.now() - b.at < PERKS_BUTTON_MS && browser) {
+    catnipMode = 'perks';
+    catnipLoading();
+    try {
+      await browser.pressCatnipButton(b.id, b.index, b.label);
+    } catch (err: any) {
+      catnipError(String(err?.message ?? err));
+    }
+    return;
+  }
+  await runCatnip('perks');
+}
+
+async function runCatnip(mode: typeof catnipMode) {
+  catnipMode = mode;
+  catnipBegunAt = undefined;
+  catnipBegunFrom = undefined;
+  if (!browser) {
+    catnipError('Not connected to Discord.');
+    return;
+  }
+  catnipLoading();
+  try {
+    await browser.runCatnip();
+  } catch (err: any) {
+    catnipError(String(err?.message ?? err));
+  }
+}
+
+/** A folder button: presses Cat Bot's button; the answer comes back as a catnipView. */
+async function catnipButton(id: string, index: number, label: string) {
+  if (id.startsWith('test-')) {
+    showFolder(
+      menuPage(
+        'test-note',
+        { ...TEST_NOTE_VIEW, blocks: [{ text: `(test) This would press Cat Bot's "${label}".`, kind: 'text', emojis: [], section: -1 }] },
+        'note',
+        lastMafia
+      )
+    );
+    return;
+  }
+  if (!browser) {
+    catnipError('Not connected to Discord.');
+    return;
+  }
+  if (/^begin\b/i.test(label)) {
+    catnipMode = 'begin';
+    catnipBegunAt = Date.now();
+    catnipBegunFrom = lastMafia?.tab;
+  }
+  catnipLoading();
+  try {
+    await browser.pressCatnipButton(id, index, label);
+  } catch (err: any) {
+    catnipError(String(err?.message ?? err));
+  }
+}
+
+function onCatnipView(id: string, view: CatnipView) {
+  const kind = classify(view);
+  if (kind === 'perks') {
+    // Kept whoever asked (the perks sheet, or the user in Discord); only the perks sheet shows it.
+    const data = perksData(view, Date.now());
+    void ctx.globalState.update(PERKS_KEY, data);
+    panel.catnipPerks(data);
+    if (catnipMode === 'perks') {
+      catnipDone();
+    }
+    return;
+  }
+  if (kind === 'mafia') {
+    const pb = view.buttons.find((b) => !b.disabled && isViewPerks(b.label));
+    perksButton = pb ? { id, index: pb.index, label: pb.label, at: Date.now() } : undefined;
+    lastMafia = menuPage(id, view, kind, lastMafia);
+    if (catnipMode === 'perks') {
+      // The perks sheet's fetch: on to View Perks; the quest and member sheet stay as they are.
+      if (!pb || !browser) {
+        catnipError("Cat Bot's menu has no View Perks button.");
+        return;
+      }
+      catnipLoading();
+      browser.pressCatnipButton(id, pb.index, pb.label).catch((err: any) => catnipError(String(err?.message ?? err)));
+      return;
+    }
+    const q = questFromView(view, Date.now(), catnipBegunAt);
+    if (!q) {
+      if (storedQuest()) {
+        void saveQuest(undefined); // no bounties: that quest is over (paid up or levelled down)
+      }
+    } else if ((catnipMode === 'open' || catnipMode === 'begin') && !allDone(q)) {
+      void saveQuest(q);
+      const begun = catnipMode === 'begin';
+      catnipMode = 'open';
+      if (catnipScreen !== 'none') {
+        if (begun && browser) {
+          void showBoardAfterCutscene(q, lastMafia, catnipBegunFrom);
+        } else {
+          showBoard(q, lastMafia); // the flap gets the mafia page as it is now the quest is on
+        }
+      }
+      return;
+    }
+    if (catnipScreen !== 'none') {
+      showFolder(lastMafia);
+    }
+    return;
+  }
+  if (catnipScreen === 'none' || catnipScreen === 'board') {
+    return; // closed, or a note ("Bounties started!") arriving after the board came up
+  }
+  if (kind === 'note' && catnipMode === 'begin' && /bounties started/i.test(view.blocks.map((b) => b.text).join(' '))) {
+    return; // the Begin Anyway prompt saying it worked; the board follows
+  }
+  showFolder(menuPage(id, view, kind, lastMafia));
+}
+
+/** The user caught a cat of `type` ("Gremlin cat"): progress on the stored quest. */
+function bountyCatch(type: string) {
+  const q = storedQuest();
+  if (!isActive(q, Date.now()) || !addCatch(q, type)) {
+    return;
+  }
+  void saveQuest(q);
+  if (!catnipTest) {
+    panel.catnipUpdate(boardData(q));
+  }
+}
+
+/** Cat Bot's "✅ Catch 4 Gremlin cats" ping: that bounty is done, whatever we counted. */
+function onBountyDone(title: string) {
+  const q = storedQuest();
+  if (!isActive(q, Date.now()) || !markDone(q, title)) {
+    return;
+  }
+  void saveQuest(q);
+  if (!catnipTest) {
+    panel.catnipUpdate(boardData(q));
+  }
+}
+
+function showBoard(q: Quest, page?: MenuPage, cutscene?: CatnipCutscene) {
+  clearTimeout(catnipTimer);
+  catnipScreen = 'board';
+  panel.catnip({ type: 'board', board: boardData(q), page, cutscene });
+}
+
+/**
+ * The cutscene of quest `q`'s character, or undefined (no clips for them, or they didn't download
+ * in time). `from`: the begin screen's character, for the quote when the new page has none.
+ */
+async function cutsceneFor(q: Quest, page?: MenuPage, from?: MenuPage['tab']): Promise<CatnipCutscene | undefined> {
+  const key = mafiaKey(q.image ?? page?.tab.image ?? from?.image, q.character ?? page?.tab.name ?? from?.name);
+  if (!key) {
+    return undefined;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const wait = new Promise<void>((resolve) => (timer = setTimeout(resolve, CUTSCENE_WAIT_MS)));
+  await Promise.race([gifSync.ensure(mafiaFiles(key)), wait]);
+  clearTimeout(timer);
+  const scene = mafiaScene(gifSync.dir, key);
+  if (!scene) {
+    return undefined;
+  }
+  return {
+    scene,
+    name: q.character ?? page?.tab.name ?? from?.name,
+    line: page?.tab.quote ?? from?.quote,
+  };
+}
+
+/**
+ * Bounties just began: the board comes up behind the character's cutscene. The clips are fetched
+ * first if they aren't cached yet; if they can't be had, the board shows as it always did.
+ */
+async function showBoardAfterCutscene(q: Quest, page?: MenuPage, from?: MenuPage['tab']) {
+  clearTimeout(catnipTimer); // Cat Bot has answered
+  catnipScreen = 'loading'; // still waiting: a close or another screen in the meantime wins
+  let cutscene: CatnipCutscene | undefined;
+  try {
+    cutscene = await cutsceneFor(q, page, from);
+  } catch {
+    cutscene = undefined;
+  }
+  if (catnipScreen !== 'loading') {
+    return; // the folder was closed (or another screen came up) while the clips downloaded
+  }
+  showBoard(q, page, cutscene);
+}
+
+function showFolder(page: MenuPage) {
+  clearTimeout(catnipTimer);
+  catnipScreen = 'folder';
+  const q = catnipTest ? testQuest : storedQuest();
+  panel.catnip({ type: 'menu', page, board: isActive(q, Date.now()) ? boardData(q) : undefined });
+}
+
+/** The perks sheet's fetch is on: its wait and errors show there, not on the member sheet. */
+const perksSheet = (): { sheet?: 'perks' } => (catnipMode === 'perks' ? { sheet: 'perks' } : {});
+
+/**
+ * The member sheet as it was before the perks sheet's fetch: the board (a quest is on, so notes
+ * stay off it) or Cat Bot's menu.
+ */
+function catnipDone() {
+  clearTimeout(catnipTimer);
+  catnipMode = 'open';
+  if (catnipScreen !== 'none') {
+    catnipScreen = isActive(storedQuest(), Date.now()) ? 'board' : 'folder';
+  }
+}
+
+/** Waiting for Cat Bot; gives up after CATNIP_REPLY_MS. */
+function catnipLoading() {
+  catnipScreen = 'loading';
+  panel.catnip({ type: 'loading', ...perksSheet() });
+  clearTimeout(catnipTimer);
+  catnipTimer = setTimeout(() => {
+    if (catnipScreen === 'loading') {
+      catnipError('No reply from Cat Bot.');
+    }
+  }, CATNIP_REPLY_MS);
+}
+
+function catnipError(text: string) {
+  const where = perksSheet();
+  clearTimeout(catnipTimer);
+  catnipScreen = 'folder'; // a note-like screen: a late answer may still replace it
+  if (where.sheet) {
+    catnipDone();
+  }
+  panel.catnip({ type: 'error', text, ...where });
+}
+
+/** Shows the catnip screens with made-up data (no Discord; nothing is stored). */
+async function testCatnip() {
+  type Item = vscode.QuickPickItem & { run: () => void };
+  const board = (done: boolean) => () => {
+    testQuest = makeTestQuest(Date.now(), done);
+    showBoard(testQuest);
+  };
+  const folder = (view: CatnipView, kind: Parameters<typeof menuPage>[2]) => () => {
+    testQuest = undefined; // no quest on: the bounty sheet says NO BOUNTIES
+    lastMafia = menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia');
+    showFolder(kind === 'mafia' ? lastMafia : menuPage('test-page', view, kind, lastMafia));
+  };
+  // Begin Bounties as Cat Bot answers it: Jeremy's cutscene, then the board.
+  const cutscene = () => {
+    lastMafia = menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia');
+    testQuest = {
+      ...makeTestQuest(Date.now()),
+      level: 4,
+      rank: 'Capo',
+      character: TEST_BEGIN_VIEW.character,
+      image: TEST_BEGIN_VIEW.image,
+    };
+    void showBoardAfterCutscene(testQuest, lastMafia, lastMafia.tab);
+  };
+  const perks = (view: CatnipView) => () => {
+    testQuest = makeTestQuest(Date.now());
+    testPerks = perksData(view, Date.now() - 12 * 60_000);
+    showBoard(testQuest);
+    showPerks = true;
+  };
+  let showPerks = false;
+  const items: Item[] = [
+    { label: 'Bounty board', detail: 'Level 10: progress, a finished (ticked) bounty, a bonus bounty; swipe for the member and perks', run: board(false) },
+    { label: 'Bounty board: all done', detail: 'Every main bounty finished, and PAY UP', run: board(true) },
+    { label: 'Begin screen', detail: "The member sheet for Cat Bot's begin screen (Capo, Jeremy)", run: folder(TEST_BEGIN_VIEW, 'mafia') },
+    { label: 'Begin cutscene', detail: "Jeremy's cutscene (light on, idle and his line, folder up), then the bounty board", run: cutscene },
+    { label: 'Your perks', detail: 'The perks sheet: stacked rarities and pack perks', run: perks(TEST_PERKS_VIEW) },
+    { label: 'Your perks: none', run: perks(TEST_NO_PERKS_VIEW) },
+    { label: 'Perk choice', detail: 'Three perks, each with SELECT', run: folder(TEST_PERK_CHOICE_VIEW, 'perkChoice') },
+    { label: 'Note', detail: "One of Cat Bot's short replies", run: folder(TEST_NOTE_VIEW, 'note') },
+  ];
+  const pick = await vscode.window.showQuickPick(items, { title: 'Cat Yoink: Test Catnip' });
+  if (pick) {
+    catnipTest = true;
+    catnipMode = 'open';
+    clearTimeout(catnipTimer);
+    testPerks = perksData(TEST_PERKS_VIEW, Date.now() - 12 * 60_000); // the perks items replace it
+    pick.run();
+    panel.catnipPerks(testPerks, showPerks); // the test's perks, not the user's, on the perks sheet
+  }
 }

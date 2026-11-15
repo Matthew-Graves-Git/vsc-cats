@@ -2,8 +2,9 @@ import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { RainCat, RainScene, SurfSet } from './gifs';
+import type { MafiaScene, RainCat, RainScene, SurfSet } from './gifs';
 import type { MinigameForm } from './discordBrowser';
+import type { BoardData, MenuPage, PerksData } from './catnip';
 import { appendLog } from './discordBrowser';
 import { NativeSurface, nativeUnavailable, WINDOW_LOG } from './nativeWindow';
 import { mapClipUrls, renderPanel, Surface, SurfaceEvents } from './surface';
@@ -38,6 +39,54 @@ export type TerminalMessage =
   | { type: 'result'; text: string; win: boolean }
   | { type: 'expired' };
 
+/**
+ * The cutscene played when bounties begin (media/catnipScene.js): the character's light-on clip,
+ * their idle loop under a terminal box typing `line`, then (on a click) the folder-up clip.
+ */
+export interface CatnipCutscene {
+  scene: MafiaScene;
+  name?: string;
+  line?: string;
+}
+
+/**
+ * What the catnip folder (media/catnip.js) shows. It is one open folder holding three sheets of
+ * paper the user flips through: the member (who, level, timer, and Cat Bot's replies and buttons),
+ * the bounties, and the perks. Loading and errors go on the member sheet, or on the perks sheet
+ * when `sheet` says so; menus go on the member sheet; boards on the bounty sheet.
+ */
+export type CatnipPanelMessage =
+  | { type: 'loading'; text?: string; sheet?: 'perks' }
+  | { type: 'error'; text: string; sheet?: 'perks' }
+  /**
+   * `update`: new numbers for a board that may be open; drawn when its sheet is next on screen.
+   * `page`: Cat Bot's mafia page as of the board (after Begin Bounties), for the member sheet.
+   * `cutscene`: the character's cutscene plays (black wipes either side) before the board shows.
+   */
+  | { type: 'board'; board: BoardData; update?: boolean; page?: MenuPage; cutscene?: CatnipCutscene }
+  /** `board`: a quest is on, so the bounty sheet lists its bounties. */
+  | { type: 'menu'; page: MenuPage; board?: BoardData }
+  /**
+   * The perks as last seen (null: never), for the perks sheet. Never opens the folder; `show` turns
+   * to the perks sheet if it is open (Test Catnip).
+   */
+  | { type: 'perks'; data: PerksData | null; show?: boolean };
+
+/**
+ * What the page sends back about catnip; `id` / `index` / `label` name a button of Cat Bot's.
+ * `catnipPerks` asks for the perks: the saved ones, or (`refresh`, or none saved) Cat Bot's.
+ */
+export interface CatnipPageMessage {
+  type: 'catnipOpen' | 'catnipPayUp' | 'catnipPerks' | 'catnipButton' | 'catnipClose';
+  id?: string;
+  index?: number;
+  label?: string;
+  refresh?: boolean;
+}
+
+/** A page message as it arrives (anything a page may send). */
+type PageMessage = { type: string; answer?: unknown; id?: unknown; index?: unknown; label?: unknown; refresh?: unknown };
+
 export type PanelMessage =
   | { type: 'idle' }
   /**
@@ -57,7 +106,8 @@ export type PanelMessage =
   | { type: 'status'; text: string }
   | { type: 'result'; text: string; caught: boolean }
   | { type: 'count'; count: number }
-  | { type: 'term'; msg: TerminalMessage };
+  | { type: 'term'; msg: TerminalMessage }
+  | { type: 'catnip'; msg: CatnipPanelMessage };
 
 /** `catYoink.minimizeWithVSCode`: the frameless window hides while its VS Code window is minimized. */
 export function minimizeWithSetting(): boolean {
@@ -89,6 +139,8 @@ export class CatWindow {
   onYoink: () => void = () => {};
   /** Messages from the minigame terminal: mgGo, mgAnswer { answer }, mgClose. */
   onTerminal: (m: { type: string; answer?: unknown }) => void = () => {};
+  /** Messages from the catnip screens (the paw, the board and the folder). */
+  onCatnip: (m: CatnipPageMessage) => void = () => {};
 
   /** `gifDir`: the downloaded surf and rain GIFs (src/gifSync.ts), which the page may load. */
   constructor(private extensionUri: vscode.Uri, private gifDir: vscode.Uri, private storageDir: string) {}
@@ -195,6 +247,22 @@ export class CatWindow {
   terminal(msg: TerminalMessage): void {
     this.show();
     this.send({ type: 'term', msg });
+  }
+
+  /** Shows a catnip screen (opening the window). Not replayed when the page reloads. */
+  catnip(msg: CatnipPanelMessage): void {
+    this.show();
+    this.send({ type: 'catnip', msg });
+  }
+
+  /** New numbers for the bounty board, if it is on screen; never opens the window. */
+  catnipUpdate(board: BoardData): void {
+    this.send({ type: 'catnip', msg: { type: 'board', board, update: true } });
+  }
+
+  /** The perks as last seen, for the perks sheet; never opens the window. */
+  catnipPerks(data: PerksData | null, show = false): void {
+    this.send({ type: 'catnip', msg: { type: 'perks', data, show } });
   }
 
   /** Closes the window. The count and last state are replayed when it opens again. */
@@ -317,7 +385,7 @@ export class CatWindow {
     this.queue = [];
   }
 
-  private onMessage(m: { type: string; answer?: unknown }): void {
+  private onMessage(m: PageMessage): void {
     switch (m.type) {
       case 'ready': {
         // Also after the page reloads (e.g. moving into its own window): replay the current state.
@@ -351,6 +419,19 @@ export class CatWindow {
         break;
       case 'mgAnswer':
         this.onTerminal({ type: m.type, answer: String(m.answer ?? '').slice(0, 4000) });
+        break;
+      case 'catnipOpen':
+      case 'catnipPayUp':
+      case 'catnipClose':
+        this.onCatnip({ type: m.type });
+        break;
+      case 'catnipPerks':
+        this.onCatnip({ type: m.type, refresh: m.refresh === true });
+        break;
+      case 'catnipButton':
+        if (typeof m.id === 'string' && Number.isInteger(m.index) && (m.index as number) >= 0 && (m.index as number) < 25) {
+          this.onCatnip({ type: m.type, id: m.id.slice(0, 100), index: m.index as number, label: String(m.label ?? '').slice(0, 100) });
+        }
         break;
     }
   }

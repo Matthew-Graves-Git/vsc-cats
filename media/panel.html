@@ -10,6 +10,7 @@
   <base href="{{media}}/" />
   <link rel="stylesheet" href="panel.css" />
   <link rel="stylesheet" href="terminal.css" />
+  <link rel="stylesheet" href="catnip.css" />
   <title>Cat Yoink</title>
 </head>
 <body>
@@ -26,6 +27,8 @@
     </div>
 
     <button class="close" id="close" type="button" aria-label="Close" title="Close">X</button>
+    <!-- Catnip (media/catnip.js): the bounty board, or Cat Bot's /catnip menu as a mafia folder. -->
+    <button class="paw" id="paw" type="button" aria-label="Catnip bounties" title="Catnip bounties"><img src="catnip/paw.png" alt="" /></button>
 
     <div class="top">
       <span class="counter">Yoinked <strong id="count">0</strong> <span id="catsWord">Cats</span></span>
@@ -56,10 +59,70 @@
         <div class="term-hint" id="termHint"></div>
       </div>
     </section>
+
+    <!-- Catnip (media/catnip.js): an open kraft folder on a wood board, below the minigame terminal
+         and above the cat. The folder's back half fills the window (the front half runs off screen
+         past the spine, on the left); in it, three sheets of paper: the member, the bounties and
+         the perks. Swipe (or <  >) flips the top sheet to the next.
+         The folder is .no-drag so a swipe doesn't move the frameless window; the wood around it does. -->
+    <section class="catnip" id="catnip" hidden aria-live="polite">
+      <button class="close cn-close" id="cnClose" type="button" aria-label="Close catnip" title="Close">X</button>
+
+      <div class="cn-spread" id="cnSpread">
+        <div class="cn-folder no-drag" id="cnFolder">
+          <i class="cn-shape" aria-hidden="true"><i></i></i>
+          <div class="cn-stack">
+            <i class="cn-sheet two" aria-hidden="true"></i>
+            <i class="cn-sheet one" aria-hidden="true"></i>
+
+            <!-- Sheet 1, the member: who, level and time left; Cat Bot's replies and buttons under it. -->
+            <div class="cn-sheet-page cn-member" id="cnMember" role="group" aria-label="Mafia member">
+              <header class="cn-id"><span class="cn-id-title">MAFIA</span></header>
+              <div class="cn-member-frame"><img id="cnMemberPic" alt="" /></div>
+              <div class="cn-member-name" id="cnMemberName"></div>
+              <div class="cn-id-rank"><span class="cn-rank"></span> <span class="cn-level"></span></div>
+              <div class="cn-id-time cn-time"></div>
+              <div class="cn-msg" id="cnMsg"></div>
+              <div class="cn-buttons" id="cnMemberButtons"></div>
+            </div>
+
+            <!-- Sheet 2, the bounties: a tile per bounty (its cat, done/total), then PAY UP. -->
+            <div class="cn-sheet-page cn-bounty-sheet" id="cnBountySheet" role="group" aria-label="Bounties">
+              <div class="cn-tiles" id="cnTiles"></div>
+              <div class="cn-empty" id="cnEmpty" hidden><span class="cn-empty-head">NO BOUNTIES</span><span>Begin Bounties on the first page.</span></div>
+              <div class="cn-foot" id="cnFoot" hidden><button class="cn-btn paper" id="cnPayUp" type="button">PAY UP</button></div>
+            </div>
+
+            <!-- Sheet 3, the perks: as Cat Bot last showed them (kept, so no /catnip each time). -->
+            <div class="cn-sheet-page cn-perks" id="cnPerks" role="group" aria-label="Perks">
+              <header class="cn-id"><span class="cn-id-title">YOUR PERKS</span></header>
+              <div class="cn-perk-list" id="cnPerkList"></div>
+              <div class="cn-buttons"><button class="cn-btn paper" id="cnRefresh" type="button">REFRESH</button></div>
+            </div>
+          </div>
+          <button class="cn-btn alt small cn-turn prev" id="cnTurnPrev" type="button" aria-label="Previous page" title="Previous page">&lt;</button>
+          <button class="cn-btn alt small cn-turn next" id="cnTurnNext" type="button" aria-label="Next page" title="Next page">&gt;</button>
+        </div>
+      </div>
+
+      <!-- The cutscene when bounties begin (media/catnipScene.js): the mafia character's clips over
+           the folder, a terminal box with their line, and two black boxes that wipe in and out. -->
+      <div class="cn-scene no-drag" id="cnScene" hidden>
+        <img class="cn-scene-gif" id="cnSceneGif" alt="" />
+        <div class="cn-say" id="cnSay" hidden role="button" tabindex="0">
+          <header class="cn-say-bar" id="cnSayName"></header>
+          <div class="cn-say-text"><span id="cnSayOut"></span><span class="term-cursor" aria-hidden="true"></span></div>
+          <div class="cn-say-hint" id="cnSayHint"></div>
+        </div>
+      </div>
+      <div class="cn-wipe" id="cnWipe" hidden aria-hidden="true"><i class="top"></i><i class="bot"></i></div>
+    </section>
   </div>
 
   <script nonce="{{nonce}}" src="host.js"></script>
   <script nonce="{{nonce}}" src="terminal.js"></script>
+  <script nonce="{{nonce}}" src="catnipScene.js"></script>
+  <script nonce="{{nonce}}" src="catnip.js"></script>
   <script nonce="{{nonce}}" src="panel.js"></script>
 </body>
 </html>

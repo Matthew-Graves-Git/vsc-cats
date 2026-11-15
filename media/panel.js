@@ -314,6 +314,9 @@
   // next cat reopens it.
   close.addEventListener('click', () => host.send({ type: 'close' }));
 
+  // The catnip paw: the bounty board, or Cat Bot's /catnip menu (src/core.ts decides which).
+  document.getElementById('paw').addEventListener('click', () => host.send({ type: 'catnipOpen' }));
+
   // ---- frameless window: dragging and resizing ----
   //
   // Pressing the picture (or the terminal's title bar) moves the window; pressing one of the edge
@@ -332,11 +335,11 @@
     };
 
     stage.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('button, textarea, input')) {
+      if (e.button !== 0 || e.target.closest('button, textarea, input, .no-drag')) {
         return;
       }
       const edge = e.target.closest('[data-edge]');
-      if (!edge && !e.target.closest('.drag, .term-bar')) {
+      if (!edge && !e.target.closest('.drag, .term-bar, .catnip')) {
         return;
       }
       e.preventDefault(); // no text selection while dragging
@@ -447,6 +450,13 @@
           window.catTerminal.handle(m.msg);
         } else {
           console.error('Cat Yoink: terminal.js did not load; dropping terminal message', m.msg && m.msg.type);
+        }
+        break;
+      case 'catnip':
+        if (window.catCatnip) {
+          window.catCatnip.handle(m.msg);
+        } else {
+          console.error('Cat Yoink: catnip.js did not load; dropping catnip message', m.msg && m.msg.type);
         }
         break;
     }

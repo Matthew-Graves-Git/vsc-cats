@@ -60,13 +60,29 @@ When Cat Bot posts a **BONUS … CAT!** for a cat you caught (first or late), a 
 
 The first real minigame saves a copy of Discord's question dialog in the extension storage (`minigame-dumps/`), in case Discord's page structure needs the selectors adjusted.
 
+## Catnip bounties
+
+Hover the window and click the catnip paw in its top-left corner. Catnip opens as an open kraft file folder with three sheets of paper in it. YOINK! is hidden while the folder is open.
+
+1. **The member:** the level's mafia member (a big picture), their name, your rank, level and time left. Cat Bot's replies show under it (a perk choice, a note, an error), along with its buttons. **BEGIN BOUNTIES** is the white one.
+2. **The bounties:** the mafia header, then a tile per bounty showing the cat it wants (or the member when it names no cat type) and how many you've caught out of how many (`n/n`). A finished bounty is ticked, and the optional reroll bounty is marked BONUS. Underneath, a row of 10 fish bones and a percentage show the whole quest's progress (main bounties only). **PAY UP** appears under it once every main bounty is done.
+3. **The perks:** your perks as Cat Bot last showed them, and when that was. They're kept, so this sheet doesn't run `/catnip`. The first time (nothing kept yet) or when you press **REFRESH**, Cat Yoink presses Cat Bot's View Perks for you. If you open View Perks in Discord yourself, the kept list updates too.
+
+- **Flipping:** swipe sideways across the folder, scroll sideways on a trackpad, press ← / →, or click the **<** / **>** chips. In the frameless window, drag the wood around the folder to move the window.
+- **No quest running:** the paw runs `/catnip` and opens on the member sheet. The bounty sheet says NO BOUNTIES.
+- **Quest running:** after **Begin Bounties**, the paw opens on the bounty sheet without asking Discord. The member sheet is filled in from the stored quest.
+- **The cutscene:** pressing **Begin Bounties** plays that member's clips from `cat_mafia_three_clips/` (downloaded like the other GIFs). Two black boxes grow out from the centre, the lamp flickers on (`light_on`), and the member idles while a green terminal box types the line Cat Bot gives them. Click (or press Enter) while it types to show the rest of the line, and once it's done click to play `folder_up`; two black boxes close in from the top and bottom, and the bounty sheet fades in. If the clips aren't downloaded within a couple of seconds, the bounty sheet shows without it.
+- **Progress** is counted by Cat Yoink from your catches, whether by YOINK! or typed in Discord, using Cat Bot's rules. Cat Bot's "✅ bounty complete" ping corrects it.
+
+Catches made while Cat Yoink isn't watching aren't counted, and a Time Manipulator perk's extra minutes don't show on the countdown. **Cat Yoink: Test Catnip** shows every screen with made-up data.
+
 ## Development
 
 1. Use Node 22 or newer (`@vscode/vsce` 4 needs it). Run `npm install`, then `npm run compile`. `npm install` also downloads the pinned WebView2 SDK files into `window/lib` (`scripts/fetch-webview2.js`, which checks the package's SHA-256).
 2. Install it once: `npm run package` and `code --install-extension cat-yoink-<version>.vsix`, then reload the window.
    After that, **F5** compiles, copies the build (including `window/`) into the installed extension (`scripts/sync-install.js`) and Cat Yoink reloads itself in the open VS Code window(s) — no new window, and other extensions keep running. Changes to commands or settings in `package.json` still need a window reload (you'll be asked).
 3. `window/CatHost.exe` is built by `scripts/build-host.js` (`npm run build-host`; packaging and F5 run it, and it only rebuilds after `window/host.cs` changed). It uses the C# compiler of the .NET Framework that comes with Windows, so `host.cs` has to stay C# 5. On macOS and Linux the script does nothing.
-4. `npm run test-window` (Windows) builds the host and the TypeScript, then opens the cat window by itself, with no VS Code or Discord, and runs through every event: a random cat to Yoink, a bonus minigame, a cat someone else catches first ("Too slow!"), then a cat rain with two random cats. Each step waits for your click and moves on by itself after a timeout; the window's X quits. It uses the GIFs the installed extension downloaded (or the folder named in `CAT_YOINK_GIFS`), and keeps its own window position in a temp folder.
+4. `npm run test-window` (Windows) builds the host and the TypeScript, then opens the cat window by itself, with no VS Code or Discord, and runs through every event: a random cat to Yoink, a bonus minigame, a cat someone else catches first ("Too slow!"), then a cat rain with two random cats, then the catnip bounty board and mafia folder. Each step waits for your click and moves on by itself after a timeout; the window's X quits. It uses the GIFs the installed extension downloaded (or the folder named in `CAT_YOINK_GIFS`), and keeps its own window position in a temp folder.
 
 ## Releasing
 
@@ -80,7 +96,7 @@ The tag has to match the version in `package.json`: the workflow stops otherwise
 
 ## Commands
 
-`Cat Yoink: Set Discord Channel`, `Start Watching`, `Stop Watching`, `Log In To Discord`, `Show Panel`, `Reset Catch Count`, `Test Minigame Terminal`, `Test Cat Rain`, `Check for Updates`, `Menu` (also the status bar item).
+`Cat Yoink: Set Discord Channel`, `Start Watching`, `Stop Watching`, `Log In To Discord`, `Show Panel`, `Reset Catch Count`, `Test Minigame Terminal`, `Test Cat Rain`, `Test Catnip`, `Check for Updates`, `Menu` (also the status bar item).
 
 The menu also has one-click toggles for **Start with VS Code** (`catYoink.autoStart`) and, on Windows, **Minimize with VS Code** (`catYoink.minimizeWithVSCode`).
 

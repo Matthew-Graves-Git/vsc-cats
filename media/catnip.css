@@ -1,0 +1,675 @@
+/* Catnip (media/catnip.js): an open kraft folder on a wood board, in pixel art to match the Nyan GIF.
+   Every size is a whole number of art pixels (--px), with a 1-art-pixel black outline and flat
+   colours. The folder lies open: its back half fills the window, the spine at the window's left
+   edge, and a strip of the front half shows past the spine before it runs off screen. In the
+   folder is a stack of paper; the top three sheets are the pages (the member, the bounties, the
+   perks), and a swipe flips the top sheet about the spine to the next. */
+
+.catnip {
+  --px: 3px;
+  --t: 8px;        /* text: the pixel font's own size */
+  --t2: 16px;      /* big text (YOINK, MAFIA) */
+  --ink: #000;
+  --paper-ink: #3b2614;
+  --red-ink: #7a1018;
+  --wood: #6b4429;
+  --wood-hi: #84573a;
+  --wood-lo: #573620;
+  --wood-seam: #26150a;
+  --kraft: #c9995a;
+  --kraft-hi: #dcb47a;
+  --kraft-lo: #a87a40;
+  --kraft-dark: #8f6533;
+
+  position: absolute;
+  inset: 0;
+  z-index: 19; /* above the cat; the bonus minigame terminal (20) still opens over it */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: 'Press Start 2P', monospace;
+  font-size: var(--t);
+  line-height: 1.75;
+  color: #fff;
+  user-select: none;
+  /* Wood planks: a dark seam, a lit edge under it, the plank with one grain line, a shaded bottom. */
+  background:
+    repeating-linear-gradient(
+      to bottom,
+      var(--wood-seam) 0 var(--px),
+      var(--wood-hi) var(--px) calc(2 * var(--px)),
+      var(--wood) calc(2 * var(--px)) calc(8 * var(--px)),
+      var(--wood-lo) calc(8 * var(--px)) calc(9 * var(--px)),
+      var(--wood) calc(9 * var(--px)) calc(14 * var(--px)),
+      var(--wood-lo) calc(14 * var(--px)) calc(16 * var(--px))
+    );
+  transform-origin: 0 0; /* pops out of the paw's corner */
+}
+.catnip[hidden],
+.catnip [hidden] { display: none !important; }
+
+.catnip.opening { animation: cn-pop 180ms steps(6, end) both; }
+.catnip.closing { animation: cn-pop 180ms steps(6, end) reverse both; }
+@keyframes cn-pop {
+  from { transform: scale(0); }
+  to   { transform: scale(1); }
+}
+
+/* Larger windows: chunkier pixels, then bigger text (as panel.css does at 400px). */
+@media (min-width: 400px) {
+  .catnip { --px: 4px; }
+}
+@media (min-width: 560px) and (min-height: 480px) {
+  .catnip { --t: 16px; --t2: 24px; }
+}
+
+/* ---- shared pieces ---- */
+
+/* Paper: a 24x24 9-slice (media/catnip/paper.svg, slice 8). The sheets in the stack draw it on
+   themselves; the three pages draw it with a ::before behind their content, so padding is free.
+   Its edges are one flat colour along their length, so stretching them is exact; the middle is the
+   slice's flat colour (a tiled middle shows seams at some sizes). */
+.cn-sheet,
+.cn-sheet-page::before {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+  border-style: solid;
+  border-width: calc(8 * var(--px));
+  border-image: url('catnip/paper.svg') 8 stretch;
+  background: #f7eed6 padding-box;
+  pointer-events: none;
+}
+
+/* Pixel buttons, like YOINK! (pink), grey for the rest, white for BEGIN BOUNTIES. */
+.cn-btn {
+  --edge: 0 -2px 0 var(--ink), 0 2px 0 var(--ink), -2px 0 0 var(--ink), 2px 0 0 var(--ink);
+  --face: #ff5fb0;
+  --hi: #ffa6d6;
+  --lo: #c2307e;
+  font-family: inherit;
+  font-size: 8px;
+  line-height: 8px;
+  padding: 6px 10px;
+  margin: 2px;
+  border: 0;
+  border-radius: 0;
+  color: #fff;
+  background: var(--face);
+  text-shadow: 1px 1px 0 var(--ink);
+  box-shadow: inset -2px -2px 0 var(--lo), inset 2px 2px 0 var(--hi), var(--edge);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cn-btn.alt { --face: #8a8a8a; --hi: #b5b5b5; --lo: #5a5a5a; }
+.cn-btn.white { --face: #fff; --hi: #fff; --lo: #c4c4c4; color: var(--ink); text-shadow: none; }
+.cn-btn.small { padding: 4px 6px; }
+.cn-btn:hover { filter: brightness(1.12); }
+.cn-btn.paper { --face: #f7eed6; --hi: #fffaf0; --lo: #d9caa4; color: var(--ink); text-shadow: none; }
+.cn-btn.white:hover,
+.cn-btn.paper:hover { filter: brightness(0.96); }
+.cn-btn:active {
+  transform: translateY(2px);
+  box-shadow: inset 2px 2px 0 var(--lo), inset -2px -2px 0 var(--hi), var(--edge);
+}
+.cn-btn:disabled { filter: grayscale(1) brightness(0.8); cursor: wait; transform: none; }
+.cn-btn:focus { outline: none; }
+.cn-btn:focus-visible { outline: 2px solid #ffe14d; outline-offset: 4px; }
+
+.cn-buttons {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: calc(2 * var(--px));
+}
+.cn-buttons:empty { display: none; }
+
+.cn-close { z-index: 30; }
+
+/* YOINK! isn't pressed through the folder: hidden while it is open (even over the terminal). */
+.stage:has(> .catnip:not([hidden])) .yoink { visibility: hidden; }
+
+/* ---- the open folder: its back half on screen, the front half off screen past the spine ---- */
+
+.cn-spread {
+  --wood-gap: calc(5 * var(--px));  /* wood round the folder's three outer sides */
+  --facing: calc(4 * var(--px));    /* how much of the front half shows past the spine */
+  --page-top: calc(12 * var(--px)); /* room above for the paw and the X */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* The front half's edge, at the window's left edge past the spine: flat kraft, shaded towards the
+   spine where the folder bends, outlined top and bottom like the folder itself. */
+.cn-spread::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: var(--page-top);
+  bottom: var(--wood-gap);
+  width: var(--facing);
+  background:
+    linear-gradient(to left, #bb8a4c 0 calc(2 * var(--px)), transparent calc(2 * var(--px))),
+    var(--kraft);
+  box-shadow:
+    inset 0 var(--px) 0 var(--kraft-hi),
+    inset 0 calc(-1 * var(--px)) 0 var(--kraft-lo),
+    0 var(--px) 0 var(--ink),
+    0 calc(-1 * var(--px)) 0 var(--ink);
+  pointer-events: none;
+}
+
+/* The back half: wood on its three outer sides to drag the frameless window by; the spine side
+   meets the front half's strip. */
+.cn-folder {
+  position: absolute;
+  top: var(--page-top);
+  bottom: var(--wood-gap);
+  left: var(--facing);
+  right: var(--wood-gap);
+  isolation: isolate;
+  touch-action: pan-y; /* the sheets' text still scrolls; sideways drags are ours */
+  color: var(--paper-ink);
+}
+.cn-folder img { -webkit-user-drag: none; } /* dragging a picture would end a swipe */
+
+/* The folder's kraft. The shape is clipped from whole art pixels: the outer (right) edge has a
+   raised tab section between two stair-step notches, and the outer corners are cut; the spine side
+   is straight. Drawn spine-on-the-right and mirrored. The outline is a drop-shadow on the
+   unclipped parent, so it follows the notches. */
+.cn-shape {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  transform: scaleX(-1);
+  filter:
+    drop-shadow(var(--px) 0 0 var(--ink))
+    drop-shadow(calc(-1 * var(--px)) 0 0 var(--ink))
+    drop-shadow(0 var(--px) 0 var(--ink))
+    drop-shadow(0 calc(-1 * var(--px)) 0 var(--ink));
+}
+.cn-shape > i {
+  --n: var(--px);
+  --tab-top: calc(14 * var(--px));     /* where the tab section starts, from the top */
+  --tab-bottom: calc(30 * var(--px));  /* and where it ends, from the bottom */
+  position: absolute;
+  inset: 0;
+  /* Flecks over flat kraft, with a darker band along the spine where the folder bends. */
+  background:
+    url('catnip/kraft.svg') 0 0 / calc(24 * var(--px)) calc(24 * var(--px)) repeat,
+    linear-gradient(to left, var(--kraft-lo) 0 var(--n), #bb8a4c var(--n) calc(4 * var(--n)), transparent calc(4 * var(--n))),
+    var(--kraft);
+  image-rendering: pixelated;
+  /* Lit top edge, shaded bottom, and the crease at the spine with a lit line beside it. */
+  box-shadow:
+    inset 0 var(--n) 0 var(--kraft-hi),
+    inset 0 calc(-1 * var(--n)) 0 var(--kraft-lo),
+    inset calc(-1 * var(--n)) 0 0 var(--kraft-dark);
+  clip-path: polygon(
+    /* top edge, from the outer corner's steps to the spine, and down the spine */
+    calc(5 * var(--n)) 0,
+    100% 0,
+    100% 100%,
+    calc(5 * var(--n)) 100%,
+    /* bottom outer corner: two steps in */
+    calc(5 * var(--n)) calc(100% - var(--n)),
+    calc(4 * var(--n)) calc(100% - var(--n)),
+    calc(4 * var(--n)) calc(100% - 2 * var(--n)),
+    calc(3 * var(--n)) calc(100% - 2 * var(--n)),
+    /* up the outer edge to the tab section: three steps out */
+    calc(3 * var(--n)) calc(100% - var(--tab-bottom)),
+    calc(2 * var(--n)) calc(100% - var(--tab-bottom)),
+    calc(2 * var(--n)) calc(100% - var(--tab-bottom) - var(--n)),
+    var(--n) calc(100% - var(--tab-bottom) - var(--n)),
+    var(--n) calc(100% - var(--tab-bottom) - 2 * var(--n)),
+    0 calc(100% - var(--tab-bottom) - 2 * var(--n)),
+    /* up the tab section, then three steps back in */
+    0 calc(var(--tab-top) + 2 * var(--n)),
+    var(--n) calc(var(--tab-top) + 2 * var(--n)),
+    var(--n) calc(var(--tab-top) + var(--n)),
+    calc(2 * var(--n)) calc(var(--tab-top) + var(--n)),
+    calc(2 * var(--n)) var(--tab-top),
+    calc(3 * var(--n)) var(--tab-top),
+    /* top outer corner: two steps in */
+    calc(3 * var(--n)) calc(2 * var(--n)),
+    calc(4 * var(--n)) calc(2 * var(--n)),
+    calc(4 * var(--n)) var(--n),
+    calc(5 * var(--n)) var(--n)
+  );
+}
+
+/* < on the spine (over the front half's strip), > on the outer edge; halfway down, just inside the
+   window (2px for the chip's outline). The first sheet has no <, the last no >. */
+.cn-turn {
+  position: absolute;
+  top: calc(50% - 10px);
+  z-index: 3;
+  margin: 0;
+}
+.cn-turn.prev { left: calc(2px - var(--facing)); }
+.cn-turn.next { right: calc(2px - var(--wood-gap)); }
+
+/* ---- the stack of paper in the folder: two sheets peeking out, the three pages on top ---- */
+
+/* A kraft margin round the stack, as in a real folder; more on the outer side for the notches and
+   for the two sheets peeking out below and to the right. */
+.cn-stack {
+  position: absolute;
+  top: calc(3 * var(--px));
+  left: calc(4 * var(--px));
+  right: calc(10 * var(--px));
+  bottom: calc(7 * var(--px));
+  isolation: isolate;
+}
+.cn-sheet.one {
+  inset: calc(2 * var(--px)) calc(-2 * var(--px)) calc(-2 * var(--px)) calc(2 * var(--px));
+  z-index: -2;
+  filter: brightness(0.92);
+}
+.cn-sheet.two {
+  inset: calc(4 * var(--px)) calc(-4 * var(--px)) calc(-3 * var(--px)) calc(4 * var(--px));
+  z-index: -3;
+  filter: brightness(0.84);
+}
+
+/* A page: one sheet of paper, on top of the stack while it is .on. */
+.cn-sheet-page {
+  --persp: 800px;
+  --lift: -90deg;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--px));
+  padding: calc(4 * var(--px)) calc(5 * var(--px));
+  visibility: hidden;
+  transform-origin: 0% 50%; /* flips about the spine */
+}
+.cn-sheet-page::before { inset: 0; z-index: -1; }
+.cn-sheet-page.on,
+.cn-sheet-page.fold-out { visibility: visible; }
+
+/* The flip: the top sheet lifts about the spine until it is edge-on, then the next one lands.
+   Going back, the other way. Stepped, like the pop. */
+.cn-sheet-page.back { --lift: 90deg; }
+.cn-sheet-page.fold-out { animation: cn-fold-out 120ms steps(4, end) both; z-index: 1; }
+.cn-sheet-page.fold-in  { animation: cn-fold-in 120ms steps(4, end) 120ms both; }
+@keyframes cn-fold-out {
+  from { transform: perspective(var(--persp)) rotateY(0deg); filter: brightness(1); }
+  to   { transform: perspective(var(--persp)) rotateY(var(--lift)); filter: brightness(0.6); }
+}
+@keyframes cn-fold-in {
+  from { transform: perspective(var(--persp)) rotateY(var(--lift)); filter: brightness(0.6); }
+  to   { transform: perspective(var(--persp)) rotateY(0deg); filter: brightness(1); }
+}
+
+/* The mafia header: MAFIA (or the sheet's title), rank and level, time left. */
+.cn-id {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--px);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cn-id-title {
+  font-size: var(--t2);
+  line-height: 1.2;
+  color: #5a1d12;
+}
+.cn-id-time { color: var(--red-ink); }
+.cn-id-time:empty { display: none; }
+
+/* Scrolling text on a sheet (Cat Bot's replies, the perks). */
+.cn-msg,
+.cn-perk-list {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cn-msg::-webkit-scrollbar,
+.cn-perk-list::-webkit-scrollbar { width: calc(2 * var(--px)); }
+.cn-msg::-webkit-scrollbar-thumb,
+.cn-perk-list::-webkit-scrollbar-thumb { background: var(--paper-ink); }
+
+.cn-paper-head {
+  margin: 0 0 calc(2 * var(--px));
+  font-size: var(--t);
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cn-line { margin: 0 0 calc(2 * var(--px)); white-space: pre-wrap; }
+.cn-note { color: var(--red-ink); }
+.cn-busy { color: var(--paper-ink); }
+
+/* ---- sheet 1: the member ---- */
+
+.cn-member {
+  align-items: center;
+  text-align: center;
+}
+/* The member as big as the sheet allows, scaled up in whole pixels like the rest of the art. */
+.cn-member-frame {
+  flex: 1 1 0;
+  min-height: calc(12 * var(--px));
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cn-member-frame img {
+  display: block;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: var(--kraft-lo);
+  box-shadow: 0 0 0 var(--px) var(--ink);
+}
+.cn-member-name { flex: none; letter-spacing: 1px; }
+.cn-member-name:empty { display: none; }
+.cn-member .cn-id-rank,
+.cn-member .cn-id-time { flex: none; }
+.cn-member .cn-id-rank { white-space: nowrap; }
+/* Cat Bot's replies under the member: as tall as they need, up to half the sheet, then scrolling. */
+.cn-msg {
+  flex: 0 1 auto;
+  max-height: 50%;
+  width: 100%;
+  text-align: left;
+}
+.cn-msg:empty { display: none; }
+
+/* ---- sheet 2: the bounties ---- */
+
+/* A row per bounty, one under the other: a small photo of the cat it wants, and beside it the
+   count with the cat's type under it. The rows share the sheet's height (no scrolling): with more
+   bounties, or a shorter window, the photos and words shrink. */
+.cn-tiles {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--px));
+  padding: calc(2 * var(--px)) calc(2 * var(--px)) var(--px) var(--px);
+  overflow: hidden;
+}
+
+.cn-tile {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(10 * var(--px));
+  display: flex;
+  align-items: center;
+  gap: calc(3 * var(--px));
+}
+/* The photo: a white print border, deeper at the bottom like an instant photo, outlined in ink,
+   no shadow. It is as tall as its row. */
+.cn-tile-pic {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  height: 100%;
+  aspect-ratio: 1;
+  border-style: solid;
+  border-color: #fbf8ef;
+  border-width: 2px 2px calc(2 * var(--px));
+  background: #e6c98a;
+  box-shadow:
+    inset 0 0 0 1px #cfc6b0,
+    0 0 0 var(--px) var(--paper-ink);
+}
+.cn-tile-pic img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.cn-tile.done .cn-tile-pic img { filter: grayscale(0.5) brightness(0.9); }
+
+/* Beside the photo: done/total, and the type under it. */
+.cn-tile-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--px);
+  overflow: hidden;
+}
+.cn-tile-count { display: flex; align-items: center; gap: calc(2 * var(--px)); line-height: 1.2; color: #5a1d12; }
+.cn-tile.done .cn-tile-count { color: var(--red-ink); }
+.cn-tile-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  line-height: 1.5;
+}
+
+/* BONUS: a red tag after the count. */
+.cn-tile-tag {
+  flex: none;
+  font-size: var(--t);
+  line-height: 1.2;
+  padding: 0 var(--px);
+  color: #fff;
+  background: #e8414f;
+  box-shadow: 0 var(--px) 0 var(--ink);
+  text-shadow: 1px 1px 0 var(--ink);
+}
+
+/* No quest on: a note on the sheet. */
+.cn-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(3 * var(--px));
+  padding: calc(4 * var(--px));
+  text-align: center;
+}
+.cn-empty-head { line-height: 1.2; color: #5a1d12; }
+
+.cn-foot {
+  flex: none;
+  display: flex;
+  justify-content: center;
+}
+
+/* ---- sheet 3: the perks ---- */
+
+.cn-perk-list { flex: 1; }
+/* On the perks sheet a perk's text shows only while its name is hovered (choice cards keep theirs). */
+#cnPerkList .cn-perk-name { cursor: help; }
+/* The rarity pips on top, the name always on the line below them. */
+#cnPerkList .cn-perk-top { flex-direction: column; align-items: flex-start; gap: var(--px); }
+#cnPerkList .cn-perk-desc { display: none; }
+#cnPerkList .cn-perk:has(.cn-perk-name:hover) .cn-perk-desc { display: block; }
+
+.cn-perk { margin: 0 0 calc(3 * var(--px)); }
+.cn-perk.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--px);
+  padding: calc(2 * var(--px));
+  box-shadow: inset 0 0 0 var(--px) var(--paper-ink);
+}
+.cn-perk-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(2 * var(--px));
+}
+.cn-perk-name { text-decoration: underline; text-underline-offset: 3px; }
+.cn-perk-desc { margin: var(--px) 0 0; white-space: pre-wrap; }
+
+/* Rarity pips, one per stacked copy of a perk. */
+.cn-pips { display: inline-flex; gap: calc(2 * var(--px)); padding: var(--px); }
+.cn-pip {
+  display: block;
+  width: calc(2 * var(--px));
+  height: calc(2 * var(--px));
+  box-shadow: 0 0 0 var(--px) var(--ink);
+}
+.cn-pip.common    { background: #9a9a9a; }
+.cn-pip.uncommon  { background: #3fbf5f; }
+.cn-pip.rare      { background: #3f7fff; }
+.cn-pip.epic      { background: #a050e0; }
+.cn-pip.legendary { background: #ff9a1f; }
+
+/* Narrow windows: less wood round the folder, tighter sheets, and the titles in the small font. */
+@media (max-width: 279px) {
+  .cn-spread {
+    --wood-gap: calc(3 * var(--px));
+    --facing: calc(3 * var(--px));
+    --page-top: calc(10 * var(--px));
+  }
+  .cn-stack { left: calc(3 * var(--px)); right: calc(8 * var(--px)); bottom: calc(5 * var(--px)); }
+  .cn-sheet-page { padding: calc(3 * var(--px)) calc(4 * var(--px)); }
+  .cn-id-title,
+  .cn-empty-head { font-size: var(--t); }
+  .cn-buttons .cn-btn { padding: 4px 6px; }
+  /* "CONSIGLIERE LV 5" is the longest rank line: smaller so it stays on one line. */
+  .cn-member .cn-id-rank { font-size: 6px; }
+}
+
+/* ---- the cutscene when bounties begin (media/catnipScene.js) ---- */
+
+/* The character's clips fill the folder's window on black; the folder is still under it. */
+.cn-scene {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  cursor: pointer;
+}
+.cn-scene-gif {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+/* The voice line: the minigame terminal's green CRT box (terminal.css), docked to the bottom. */
+.cn-say {
+  --g: #33ff66;
+  --g-dim: #1f9940;
+  --g-glow: rgba(51, 255, 102, 0.55);
+  --say-fs: 14px;
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  max-height: 45%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 2px solid var(--g);
+  background: rgba(2, 10, 4, 0.8);
+  box-shadow: 0 0 0 2px #000, 0 0 12px rgba(51, 255, 102, 0.25);
+  color: var(--g);
+  font-family: 'VT323', Consolas, 'Courier New', monospace;
+  font-size: var(--say-fs);
+  line-height: 1.15;
+  text-shadow: 0 0 4px var(--g-glow);
+  -webkit-font-smoothing: antialiased;
+  transform-origin: 50% 100%;
+}
+@media (min-width: 400px) {
+  .cn-say { --say-fs: 18px; }
+}
+.cn-say::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.28) 0 1px, transparent 1px 3px);
+}
+.cn-say.opening { animation: cn-say-pop 180ms steps(6, end) both; }
+@keyframes cn-say-pop {
+  from { transform: scale(0); }
+  to   { transform: scale(1); }
+}
+.cn-say:focus { outline: none; }
+.cn-say-bar {
+  flex: none;
+  padding: 0.1em 0.4em;
+  border-bottom: 2px solid var(--g);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cn-say-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0.3em 0.45em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cn-say-text::-webkit-scrollbar { width: 6px; }
+.cn-say-text::-webkit-scrollbar-thumb { background: var(--g-dim); }
+.cn-say-hint {
+  flex: none;
+  padding: 0 0.45em 0.3em;
+  font-size: 0.85em;
+  text-align: right;
+  animation: term-blink 1s steps(1, end) infinite;
+}
+.cn-say-hint:empty { display: none; }
+
+/* Two black boxes. IN: from the centre line outwards (the top box grows up, the bottom one down)
+   until the screen is black. OUT: from the top and bottom edges in to the centre. FADE: the black
+   steps away to show what is under it. */
+.cn-wipe {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  pointer-events: none;
+}
+.cn-wipe.in,
+.cn-wipe.out { pointer-events: auto; } /* black: nothing behind it to click */
+.cn-wipe > i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 50%;
+  background: #000;
+}
+.cn-wipe > .top { top: 0; transform-origin: 50% 100%; }
+.cn-wipe > .bot { bottom: 0; transform-origin: 50% 0; }
+.cn-wipe.in > i { animation: cn-wipe-grow 300ms steps(6, end) both; }
+.cn-wipe.out > .top { animation: cn-wipe-down 300ms steps(6, end) both; }
+.cn-wipe.out > .bot { animation: cn-wipe-up 300ms steps(6, end) both; }
+.cn-wipe.fade { animation: cn-wipe-fade 300ms steps(6, end) both; }
+@keyframes cn-wipe-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes cn-wipe-down { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+@keyframes cn-wipe-up   { from { transform: translateY(100%); }  to { transform: translateY(0); } }
+@keyframes cn-wipe-fade { from { opacity: 1; } to { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .cn-say.opening,
+  .cn-wipe.in > i,
+  .cn-wipe.out > i,
+  .cn-wipe.fade { animation: none; }
+}

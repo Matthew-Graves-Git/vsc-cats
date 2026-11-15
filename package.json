@@ -60,6 +60,10 @@
         "title": "Cat Yoink: Test Cat Rain"
       },
       {
+        "command": "catYoink.testCatnip",
+        "title": "Cat Yoink: Test Catnip"
+      },
+      {
         "command": "catYoink.menu",
         "title": "Cat Yoink: Menu"
       },

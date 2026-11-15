@@ -24,8 +24,11 @@ export interface Surface {
 }
 
 export interface SurfaceEvents {
-  /** A message from the page: ready, yoink, close, mgGo, mgAnswer, mgClose. */
-  onMessage(m: { type: string; answer?: unknown }): void;
+  /**
+   * A message from the page: ready, yoink, close, mgGo, mgAnswer, mgClose, and the catnip screens'
+   * catnipOpen, catnipPayUp, catnipPerks { refresh }, catnipButton { id, index, label }, catnipClose. Unchecked: src/catWindow.ts validates the fields it uses.
+   */
+  onMessage(m: { type: string; answer?: unknown; id?: unknown; index?: unknown; label?: unknown }): void;
   /** The user closed it (its X, its tab or window, Alt+F4). It may still exist, hidden. */
   onClosed(): void;
   /** It is gone without dispose() (closed by the user, or its process exited). */
@@ -47,6 +50,14 @@ export function mapClipUrls(m: PanelMessage, url: (file: string) => string): Pan
     case 'spawn':
     case 'gifs':
       return { ...m, surf: surf(m.surf), rain: rain(m.rain) };
+    case 'catnip': {
+      const c = m.msg.type === 'board' ? m.msg.cutscene : undefined;
+      if (m.msg.type !== 'board' || !c) {
+        return m;
+      }
+      const scene = { ...c.scene, lightOn: url(c.scene.lightOn), idle: url(c.scene.idle), folderUp: url(c.scene.folderUp) };
+      return { ...m, msg: { ...m.msg, cutscene: { ...c, scene } } };
+    }
     case 'rain':
       return m.scene
         ? { ...m, scene: { ...m.scene, start: url(m.scene.start), empty: url(m.scene.empty), clear: url(m.scene.clear) } }

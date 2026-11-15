@@ -2,6 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import puppeteer, { Browser, ElementHandle, Page } from 'puppeteer-core';
+import type { CatnipBlock, CatnipButtonInfo, CatnipView, ScrapedBounty } from './catnip';
 
 export type BrowserStatus = 'starting' | 'watching' | 'login' | 'error' | 'stopped';
 
@@ -25,7 +26,14 @@ export type DiscordEvent =
    */
   | { kind: 'rainStart'; existing?: boolean }
   /** Cat Bot's "cat rain has ended" (or, when we attached, the newest rain message was one). */
-  | { kind: 'rainEnd' };
+  | { kind: 'rainEnd' }
+  /**
+   * One of Cat Bot's ephemeral /catnip messages (the Mafia menu, Your Perks, a perk choice, a short
+   * reply), new or edited, while we wait for one or because we track that message.
+   */
+  | { kind: 'catnipView'; id: string; view: CatnipView }
+  /** Cat Bot's public "Mafia Level N / ✅ Catch 4 Gremlin cats" ping to the user. */
+  | { kind: 'bountyDone'; title: string };
 
 /** The question in Cat Bot's minigame modal, as scraped from Discord. */
 export interface MinigameForm {
@@ -330,6 +338,86 @@ export class DiscordBrowser {
     await this.page.keyboard.press('Enter');
   }
 
+  // ---- catnip ----
+
+  /**
+   * Runs Cat Bot's /catnip in the channel: types it, picks Cat Bot's command from Discord's list
+   * and sends it. The reply comes back as a catnipView event (it is only shown to us).
+   */
+  async runCatnip(): Promise<void> {
+    const page = this.requirePage();
+    await this.cancelModal(); // an open minigame modal would cover the message box
+    await page.bringToFront().catch(() => {});
+    await page.waitForSelector(TEXTBOX, { timeout: 5000 });
+    await page.click(TEXTBOX);
+    await this.clearTextbox();
+    await page.evaluate(() => (window as any).__catYoinkAwaitCatnip?.(15_000)).catch(() => {});
+    await page.keyboard.type('/catnip', { delay: 40 });
+    const option = await page
+      .waitForFunction(commandOption, { timeout: 5000, polling: 100 }, 'catnip', this.opts.botName)
+      .then((h) => h.asElement() as ElementHandle<Element> | null)
+      .catch(() => null);
+    if (!option) {
+      const html = await page
+        .evaluate(() => document.querySelector('[class*="autocomplete"]')?.outerHTML ?? '(no autocomplete popup)')
+        .catch(() => '');
+      this.dump(html, 'catnip-autocomplete');
+      await this.clearTextbox();
+      throw new Error("Discord didn't offer Cat Bot's /catnip command here.");
+    }
+    await option.click();
+    await sleep(300);
+    await page.keyboard.press('Enter');
+    // Enter normally sends the command; if it only picked it from the list, send it now.
+    const sent = await page
+      .waitForFunction((tb: string) => !/catnip/i.test(document.querySelector(tb)?.textContent ?? ''), { timeout: 1500 }, TEXTBOX)
+      .then(() => true)
+      .catch(() => false);
+    if (!sent) {
+      await page.keyboard.press('Enter');
+    }
+  }
+
+  /**
+   * Presses button `index` of catnip message `id` (by position: the perk choice has three "Select"
+   * buttons), if it is still there, labelled `label` and enabled. Cat Bot answers with an edit or a
+   * new message, both of which come back as catnipView events.
+   */
+  async pressCatnipButton(id: string, index: number, label: string): Promise<void> {
+    const page = this.requirePage();
+    await this.cancelModal();
+    const handle = await page.evaluateHandle(
+      (liId: string, i: number) => {
+        const li = document.getElementById(liId);
+        const part = li?.querySelector(`[id="message-accessories-${liId.split('-').pop()}"]`);
+        return (part ? Array.from(part.querySelectorAll('button'))[i] : undefined) ?? null;
+      },
+      id,
+      index
+    );
+    const button = handle.asElement() as ElementHandle<Element> | null;
+    const ok =
+      !!button &&
+      (await button.evaluate(
+        (b, want) => !(b as HTMLButtonElement).disabled && (b.textContent ?? '').trim() === want,
+        label
+      ));
+    if (!button || !ok) {
+      throw new Error("Cat Bot's menu has expired. Click the paw again.");
+    }
+    await page.evaluate(() => (window as any).__catYoinkAwaitCatnip?.(8_000)).catch(() => {});
+    await button.click();
+  }
+
+  /** Empties the message box (Ctrl+A, Backspace). */
+  private async clearTextbox(): Promise<void> {
+    const page = this.requirePage();
+    await page.keyboard.down('Control');
+    await page.keyboard.press('KeyA');
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
+  }
+
   // ---- bonus minigame ----
 
   /**
@@ -507,13 +595,14 @@ export class DiscordBrowser {
     }
   }
 
-  private dump(html: string): void {
+  /** Saves `html` to the dump folder; `tag` goes in the file name (the minigame's have none). */
+  private dump(html: string, tag?: string): void {
     if (!this.opts.dumpDir) {
       return;
     }
     try {
       fs.mkdirSync(this.opts.dumpDir, { recursive: true });
-      const name = new Date().toISOString().replace(/[:.]/g, '-') + '.html';
+      const name = new Date().toISOString().replace(/[:.]/g, '-') + (tag ? `-${tag}` : '') + '.html';
       fs.writeFileSync(path.join(this.opts.dumpDir, name), html);
     } catch {
       // best effort
@@ -794,6 +883,17 @@ interface ScrapedModal {
   html: string;
 }
 
+/**
+ * Runs inside the Discord page: the slash-command list's entry for `/name`, preferring the one from
+ * `bot` (another bot may have a command of the same name), or null while the list isn't up.
+ */
+export function commandOption(name: string, bot: string): Element | null {
+  const text = (e: Element) => ((e as HTMLElement).innerText || e.textContent || '').toLowerCase();
+  const word = new RegExp(`(^|[^a-z0-9_])${name}([^a-z0-9_]|$)`);
+  const named = Array.from(document.querySelectorAll('[role="option"]')).filter((o) => word.test(text(o)));
+  return named.find((o) => text(o).includes(bot.toLowerCase())) ?? named[0] ?? null;
+}
+
 /** Runs inside the Discord page: true once no minigame modal (a dialog with a Submit button) is open. */
 export function modalClosed(): boolean {
   return !Array.from(document.querySelectorAll('[role="dialog"]')).some((d) =>
@@ -1003,6 +1103,213 @@ export function observerScript(cfg: {
   const mentionsMe = (li: Element): boolean =>
     /mentioned/.test(li.className) || !!li.querySelector('[class*="mentioned"]');
 
+  // ---- catnip (Cat Bot's /catnip messages; src/catnip.ts reads what is scraped here) ----
+
+  /** /catnip or one of its buttons was just used: Cat Bot's next ephemeral messages are its answer. */
+  let catnipUntil = 0;
+  w.__catYoinkAwaitCatnip = (ms: number) => {
+    catnipUntil = Date.now() + ms;
+  };
+  /** Catnip messages we showed: their edits (Begin Bounties, a perk picked) are followed too. */
+  const catnipSigs = new Map<string, string>();
+
+  /**
+   * An element's text with emoji written as their names (":uncommon:", "✅"): innerText leaves
+   * emoji images out, and a perk's rarity or a pack's kind is only in them. Skips the screen-reader
+   * "," separators; list items and headings start new lines.
+   */
+  const richText = (el: Element): string => {
+    let s = '';
+    const block = /^(LI|UL|OL|H[1-6]|P|DIV)$/;
+    const walk = (n: Node): void => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        s += n.nodeValue ?? '';
+        return;
+      }
+      if (!(n instanceof Element) || n.matches('[class*="hiddenVisually"]')) {
+        return;
+      }
+      if (n.tagName === 'IMG') {
+        if (n.classList.contains('emoji') || n.getAttribute('data-type') === 'emoji') {
+          s += n.getAttribute('alt') ?? '';
+        }
+        return;
+      }
+      if (n.tagName === 'BR') {
+        s += '\n';
+        return;
+      }
+      const isBlock = block.test(n.tagName);
+      if (isBlock && s && !s.endsWith('\n')) {
+        s += '\n';
+      }
+      n.childNodes.forEach(walk);
+      if (isBlock && !s.endsWith('\n')) {
+        s += '\n';
+      }
+    };
+    walk(el);
+    return cleanLines(s.replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n'));
+  };
+
+  /** The unix time behind a Discord <t:...:R> timestamp, read from its React props (best effort). */
+  const timestampOf = (el: Element): number | undefined => {
+    try {
+      for (const key of Object.keys(el)) {
+        if (!key.startsWith('__reactFiber$') && !key.startsWith('__reactProps$')) {
+          continue;
+        }
+        let f: any = (el as any)[key];
+        for (let i = 0; i < 10 && f; i++) {
+          const props = f.memoizedProps ?? f;
+          const raw = props?.node?.timestamp ?? props?.timestamp;
+          const n = Number(typeof raw === 'object' && raw ? raw.valueOf() : raw);
+          if (Number.isFinite(n) && n > 0) {
+            const ms = n < 1e12 ? n * 1000 : n;
+            if (Math.abs(ms - Date.now()) < 40 * 86400e3) {
+              return ms;
+            }
+          }
+          f = f.return;
+        }
+      }
+    } catch {
+      // Discord's internals changed: the visible text will do
+    }
+    return undefined;
+  };
+
+  /** Reads one of Cat Bot's catnip messages (see CatnipView in src/catnip.ts). */
+  const catnipScrape = (li: Element): CatnipView => {
+    const content = partOf(li, 'content');
+    const accessories = partOf(li, 'accessories');
+    const sections = Array.from(li.querySelectorAll('[class^="section_"], [class*=" section_"]'));
+    const sectionOf = (el: Element) => sections.findIndex((s) => s.contains(el));
+    const els = [
+      ...(content && content.textContent?.trim() ? [content] : []),
+      ...(accessories ? Array.from(accessories.querySelectorAll('[class*="markdownContainer"]')) : []),
+    ];
+    const blocks: CatnipBlock[] = [];
+    const bounties: ScrapedBounty[] = [];
+    let title = '';
+    let character: string | undefined;
+    let quote: string | undefined;
+    let timer: CatnipView['timer'];
+    for (const el of els) {
+      const text = richText(el);
+      if (!text) {
+        continue;
+      }
+      const h1 = el.querySelector('h1');
+      const first = el.firstElementChild;
+      let kind: CatnipBlock['kind'] = 'text';
+      if (h1) {
+        kind = 'title';
+        title ||= richText(h1);
+      } else if (first?.tagName === 'STRONG' && el.querySelector('em') && /^[^:\n]{1,40}:\s/.test(text)) {
+        kind = 'quote';
+        character = first.textContent?.trim() || undefined;
+        quote = el.querySelector('em')?.textContent?.trim() || undefined;
+      } else if (/^Press\s+Begin/i.test(text)) {
+        kind = 'press-begin';
+      } else if (/^Level\s+\d+\s*-/i.test(text)) {
+        kind = 'level-bar';
+      } else if (el.querySelector('ul') && /\b(Bounty|Bounties):/i.test(text)) {
+        kind = 'bounties';
+        let bonus = false;
+        el.querySelectorAll('strong, li').forEach((n) => {
+          if (n.tagName === 'STRONG') {
+            if (/^\s*(reroll\s+)?bount(y|ies):?\s*$/i.test(n.textContent ?? '')) {
+              bonus = /reroll/i.test(n.textContent ?? '');
+            }
+          } else {
+            bounties.push({ text: richText(n), done: !!n.querySelector('img[alt="✅"]'), bonus });
+          }
+        });
+      }
+      if (/levels down/i.test(text)) {
+        const ts = el.querySelector('[class*="timestamp"]');
+        timer = {
+          at: ts ? timestampOf(ts) : undefined,
+          text: ts?.textContent?.trim() || undefined,
+          totalHours: Number(/\((\d+)h total\)/i.exec(text)?.[1]) || undefined,
+        };
+      }
+      blocks.push({
+        text,
+        kind,
+        heading: !!el.querySelector('h1, h2, h3') || undefined,
+        name: el.querySelector('u')?.textContent?.trim() || undefined,
+        emojis: Array.from(el.querySelectorAll('img.emoji, img[data-type="emoji"]')).map((i) => i.getAttribute('alt') ?? ''),
+        section: sectionOf(el),
+      });
+    }
+    const mafia = /Mafia\s*-\s*(.+?)\s*\(Level\s+(\d+)\)/i.exec(title);
+    const buttons: CatnipButtonInfo[] = (accessories ? Array.from(accessories.querySelectorAll('button')) : []).map(
+      (b, index) => ({
+        index,
+        label: (b.textContent ?? '').trim(),
+        disabled: (b as HTMLButtonElement).disabled || b.getAttribute('aria-disabled') === 'true',
+        section: sectionOf(b),
+      })
+    );
+    const link = li.querySelector('a[class*="originalLink"]')?.getAttribute('href');
+    const thumb = li.querySelector('[class*="accessory"] img') as HTMLImageElement | null;
+    return {
+      title,
+      level: mafia ? Number(mafia[2]) : undefined,
+      rank: mafia ? mafia[1] : undefined,
+      character,
+      quote,
+      image: link || thumb?.src || undefined,
+      blocks,
+      bounties,
+      timer,
+      buttons,
+      hasSelect: !!accessories?.querySelector('[role="combobox"], [aria-haspopup="listbox"]'),
+    };
+  };
+
+  /** Only the user sees it ("Only you can see this"): Cat Bot's answers to /catnip and its buttons. */
+  const isEphemeral = (li: Element): boolean => !!li.querySelector('[class*="ephemeral"]');
+
+  /**
+   * Cat Bot's catnip messages: an ephemeral one while we wait for one, or a change to one we showed.
+   * True if `li` was one (nothing else should look at it: a quote or perk can say "caught").
+   */
+  const handleCatnip = (li: Element, id: string, isBot: boolean): boolean => {
+    if (!isBot || !isEphemeral(li)) {
+      return false;
+    }
+    const tracked = catnipSigs.has(id);
+    if (!tracked && (Date.now() >= catnipUntil || seen.has(id + ':catnip'))) {
+      return false;
+    }
+    const view = catnipScrape(li);
+    if (!view.title && !view.blocks.length && !view.buttons.length) {
+      return true; // still rendering; its next mutation comes back here
+    }
+    const sig = JSON.stringify(view);
+    if (catnipSigs.get(id) !== sig) {
+      catnipSigs.set(id, sig);
+      emit({ kind: 'catnipView', id, view });
+    }
+    return true;
+  };
+
+  /** Cat Bot's public "Mafia Level N / ✅ Catch 4 Gremlin cats" ping to the user. */
+  const handleBountyDone = (li: Element, id: string, isBot: boolean, text: string): boolean => {
+    if (!isBot || !/\bMafia Level \d+/i.test(text) || !li.querySelector('img[alt="✅"]') || !mentionsMe(li)) {
+      return false;
+    }
+    if (!seen.has(id + ':bountyDone')) {
+      seen.add(id + ':bountyDone');
+      const h = li.querySelector('h2, h1');
+      emit({ kind: 'bountyDone', title: h ? richText(h) : linesOf(li) });
+    }
+    return true;
+  };
+
   const snowflake = (li: Element): bigint | null => {
     try {
       return BigInt(li.id.split('-').pop() ?? '');
@@ -1049,6 +1356,12 @@ export function observerScript(cfg: {
     const text = textOf(li);
     const lower = text.toLowerCase();
     const isBot = author.toLowerCase() === botLower;
+
+    // Catnip menus and bounty pings before anything else: their text (a mafia quote, a perk) can
+    // say "caught" or "rain".
+    if (handleCatnip(li, id, isBot) || handleBountyDone(li, id, isBot, text)) {
+      return;
+    }
 
     // Rain first, and without returning: Catnip's "started a short rain!" is added to the end of a
     // catch message, which still has to be handled as a catch below.
@@ -1121,7 +1434,7 @@ export function observerScript(cfg: {
   const scan = (root: ParentNode, markOnly: boolean) => {
     root.querySelectorAll('li[id^="chat-messages-"]').forEach((li) => {
       if (markOnly) {
-        for (const k of [':spawn', ':caught', ':late', ':bonus', ':result', ':rain']) {
+        for (const k of [':spawn', ':caught', ':late', ':bonus', ':result', ':rain', ':catnip', ':bountyDone']) {
           seen.add(li.id + k);
         }
       } else {

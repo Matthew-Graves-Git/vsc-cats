@@ -224,6 +224,34 @@ html.native .edges { display: block; }
 .close:focus { outline: none; }
 .close:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
 
+/* ---- catnip paw: top-left, shown only while the cursor is over the window (like the X). Drawn at
+   its native 32x32 so its pixels stay whole; centred on the X's row. Opens media/catnip.js. ---- */
+.paw {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 10;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  visibility: hidden;
+}
+.paw img {
+  display: block;
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+}
+.stage:hover .paw,
+.paw:focus-visible { visibility: visible; }
+.paw:hover img { filter: brightness(1.25); }
+.paw:active { transform: translateY(2px); }
+.paw:focus { outline: none; }
+.paw:focus-visible { outline: 2px solid var(--yellow); outline-offset: -2px; }
+
 /* A cat showing up while the minigame terminal is open: keep YOINK! reachable above it. */
 .stage[data-state="spawn"] .bottom { z-index: 30; }
 

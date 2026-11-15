@@ -6,6 +6,7 @@
 //   3. a cat that someone else catches first ("Too slow!")
 //   4. a cat rain starts and 2 random cats come through it (click Yoink, or they are yoinked for you)
 //   5. the rain clears and Nyan returns
+//   6. the catnip folder: the bounty sheet, the perks sheet's ask, then the member sheet
 //
 // It runs the same NativeSurface the extension uses (out/nativeWindow.js), so the exe, the staged
 // WebView2 files and the page messages are the real ones. Every step waits for you but times out,
@@ -64,6 +65,7 @@ const OFFER_WAIT_MS = 12_000; // the terminal gives up on an unanswered offer af
 const RESULT_WAIT_MS = 11_000; // the terminal closes its result screen after 10 s
 const AFTER_RESULT_GAP_MS = 7_000; // after the first rain cat: leaves the empty storm on screen
 const BETWEEN_CATS_GAP_MS = 1_500; // a cat waiting as the exit ends walks straight in
+const CATNIP_WAIT_MS = 30_000; // how long each catnip screen waits for you
 
 async function main() {
   if (process.platform !== 'win32') {
@@ -77,6 +79,8 @@ async function main() {
   const { surfCats, surfSet, rainCats, rainSet, rainScene } = require(path.join(OUT, 'gifs.js'));
   const { spawnTitle } = require(path.join(OUT, 'catText.js'));
   const { TEST_ROUNDS, testResultText } = require(path.join(OUT, 'testRounds.js'));
+  const { boardData, menuPage, perksData } = require(path.join(OUT, 'catnip.js'));
+  const { testQuest, TEST_BEGIN_VIEW, TEST_PERKS_VIEW } = require(path.join(OUT, 'testCatnip.js'));
 
   const unavailable = nativeUnavailable(ROOT);
   if (unavailable) {
@@ -249,6 +253,26 @@ async function main() {
     post({ type: 'rain', on: false });
     post({ type: 'idle' });
   }
+
+  // 6. Catnip: the folder opens on the bounty sheet; flipping on to the perks sheet asks for the
+  // perks (catnipPerks), answered here with made-up ones; PAY UP shows Cat Bot's menu on the
+  // member sheet.
+  await sleep(2_000);
+  const quest = testQuest(Date.now());
+  log('catnip: the bounty sheet (swipe or < > to flip through the member, bounties and perks; the X moves on)');
+  post({ type: 'catnip', msg: { type: 'board', board: boardData(quest) } });
+  for (;;) {
+    const m = await waitFor(['catnipPerks', 'catnipPayUp', 'catnipClose'], CATNIP_WAIT_MS);
+    if (m && m.type === 'catnipPerks') {
+      log(`perks asked for (${m.refresh ? 'REFRESH' : 'none kept'}): answered with the test perks`);
+      post({ type: 'catnip', msg: { type: 'perks', data: perksData(TEST_PERKS_VIEW, Date.now()) } });
+      continue;
+    }
+    break;
+  }
+  log("catnip: the member sheet with Cat Bot's begin screen (its X ends the run)");
+  post({ type: 'catnip', msg: { type: 'menu', page: menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia'), board: boardData(quest) } });
+  await waitFor(['catnipClose'], CATNIP_WAIT_MS);
 
   log('done (close the window with its X button)');
 }
