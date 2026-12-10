@@ -4,9 +4,10 @@
 #             (the pushed tag, e.g. v1.0.3, must match package.json's version)
 #   Dry run:  Actions tab > Release > Run workflow: builds the .vsix as a downloadable artifact only.
 #
-# Runs on Windows because the .vsix ships the Electron build that `npm ci` downloads for the
-# machine it runs on (the cat window needs the win32-x64 electron.exe). Nothing goes to the
-# Marketplace.
+# The .vsix is universal: plain JS plus what the frameless cat window uses on Windows: the WebView2
+# SDK files (window/lib, for both x64 and arm64; npm ci fetches them) and window/CatHost.exe, which
+# scripts/build-host.js compiles from window/host.cs with the runner's .NET Framework compiler. So
+# it has to be built on Windows. Nothing goes to the Marketplace.
 name: Release
 
 on:
@@ -39,8 +40,14 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match package.json version $want"
             exit 1
           fi
-      # vsce package --target win32-x64; its prepublish step compiles.
+
+      # vsce package; its prepublish step compiles (TypeScript, and window/CatHost.exe).
       - run: npm run package
+
+      # Without it the cat window still works, but PowerShell compiles it at every start.
+      - name: Check the .vsix has the prebuilt cat window
+        shell: bash
+        run: unzip -l cat-yoink-*.vsix | grep -q 'extension/window/CatHost.exe'
 
       - name: Publish the GitHub release
         if: github.event_name == 'push'
@@ -48,12 +55,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" cat-yoink-win32-x64-*.vsix
+          gh release create "$GITHUB_REF_NAME" cat-yoink-*.vsix
           --repo "$GITHUB_REPOSITORY" --title "Cat Yoink $GITHUB_REF_NAME" --generate-notes
+
       - name: Keep the .vsix (dry run)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: cat-yoink-vsix
-          path: cat-yoink-win32-x64-*.vsix
+          path: cat-yoink-*.vsix
           if-no-files-found: error
