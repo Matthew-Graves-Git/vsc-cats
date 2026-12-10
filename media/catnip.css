@@ -241,16 +241,111 @@
   );
 }
 
-/* < on the spine (over the front half's strip), > on the outer edge; halfway down, just inside the
-   window (2px for the chip's outline). The first sheet has no <, the last no >. */
-.cn-turn {
+/* ---- the index tabs: staggered along the folder's top edge, one per sheet ---- */
+
+/* Paper tabs standing up out of the stack's top edge (the stack starts 3 art pixels in), all the
+   same size (the grid makes every column as wide as the widest tab). The one for the sheet on top
+   is lit; the others are shaded like the sheets peeking out underneath. The row stays left of the X. */
+.cn-tabs {
   position: absolute;
-  top: calc(50% - 10px);
+  left: calc(5 * var(--px));
+  top: calc(-6 * var(--px));
   z-index: 3;
-  margin: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: calc(3 * var(--px));
+  pointer-events: none; /* only the tabs are clickable */
 }
-.cn-turn.prev { left: calc(2px - var(--facing)); }
-.cn-turn.next { right: calc(2px - var(--wood-gap)); }
+.cn-tab {
+  position: relative;
+  box-sizing: border-box;
+  height: calc(9 * var(--px));
+  margin: 0;
+  min-width: calc(11 * var(--px));
+  padding: 0 calc(2 * var(--px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  color: #5a1d12;
+  background: #f7eed6;
+  /* a lit top edge; ink round the top and sides (the bottom meets the paper) */
+  box-shadow:
+    inset 0 var(--px) 0 #fffaf0,
+    0 calc(-1 * var(--px)) 0 var(--ink),
+    calc(-1 * var(--px)) 0 0 var(--ink),
+    var(--px) 0 0 var(--ink);
+  filter: brightness(0.9);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.cn-tab.on {
+  background: #fffaf0;
+  filter: none;
+}
+.cn-tab:not(.on):hover { filter: brightness(1); }
+.cn-tab:focus { outline: none; }
+.cn-tab:focus-visible { outline: 2px solid #ffe14d; outline-offset: 2px; }
+
+/* The bounty tab: the cat Pay Up takes (a small print) with "3x" over its corner. It is a button
+   only once every main bounty is done and its own sheet is on top: until then it is just a tab. */
+/* The picture and its "3x", centred in the tab; the margins leave room for the overhang both sides. */
+.cn-tab-cost {
+  position: relative;
+  display: block;
+  margin: 0 calc(2 * var(--px));
+}
+.cn-tab-pic {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  height: calc(6 * var(--px));
+  aspect-ratio: 1;
+  background: #e6c98a;
+  box-shadow: 0 0 0 var(--px) var(--paper-ink);
+  filter: grayscale(0.6) brightness(0.9);
+}
+.cn-tab-pic img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.cn-tab-q { display: block; text-align: center; line-height: calc(6 * var(--px)); }
+/* "3x": white text on the picture's lower right corner (a 1px drop shadow, like the buttons' text,
+   keeps it readable on the light parts of the cat). */
+.cn-tab-badge {
+  position: absolute;
+  right: calc(-1 * var(--px));
+  bottom: calc(-0.5 * var(--px));
+  font-size: var(--t);
+  line-height: 1;
+  color: #fff;
+  text-shadow: 1px 1px 0 var(--ink);
+}
+.cn-tab.ready .cn-tab-pic { filter: none; }
+.cn-tab[data-sheet='bounties']:not(.ready).on { cursor: default; }
+.cn-tab[data-sheet='bounties'].ready.on:hover { filter: brightness(1.15); }
+
+/* The perks tab: a refresh arrow. Pressed on its own sheet it refreshes; it turns while it works. */
+.cn-tab-refresh {
+  display: block;
+  width: calc(7 * var(--px)); /* the icon's 7x7 cells are whole art pixels */
+  height: calc(7 * var(--px));
+}
+.cn-tab[data-sheet='perks'].on:hover { filter: brightness(1.12); }
+.cn-tab.busy { cursor: wait; }
+.cn-tab.busy .cn-tab-refresh { animation: cn-spin 800ms steps(8, end) infinite; }
+@keyframes cn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .cn-tab.busy .cn-tab-refresh { animation: none; }
+}
 
 /* ---- the stack of paper in the folder: two sheets peeking out, the three pages on top ---- */
 
@@ -380,7 +475,13 @@
 .cn-member-name:empty { display: none; }
 .cn-member .cn-id-rank,
 .cn-member .cn-id-time { flex: none; }
-.cn-member .cn-id-rank { white-space: nowrap; }
+/* The rank is the line's title now (the level is on the tab): as big as the sheet's heading. */
+.cn-member .cn-id-rank {
+  white-space: nowrap;
+  font-size: var(--t2);
+  line-height: 1.2;
+  color: #5a1d12;
+}
 /* Cat Bot's replies under the member: as tall as they need, up to half the sheet, then scrolling. */
 .cn-msg {
   flex: 0 1 auto;
@@ -389,6 +490,27 @@
   text-align: left;
 }
 .cn-msg:empty { display: none; }
+
+/* The perk choice (after Pay Up): the whole paper. No member, rank or time; the three cards share
+   the sheet's height, each with its SELECT at the foot. */
+.cn-member.choosing .cn-member-frame,
+.cn-member.choosing .cn-member-name,
+.cn-member.choosing .cn-id-rank,
+.cn-member.choosing .cn-id-time { display: none; }
+.cn-member.choosing .cn-msg {
+  flex: 1 1 0;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--px));
+}
+.cn-member.choosing .cn-perk.choice {
+  flex: 1 0 auto;
+  margin: 0;
+  justify-content: space-between;
+}
+.cn-member.choosing .cn-perk.choice .cn-btn { align-self: stretch; }
+.cn-member.choosing .cn-msg > .cn-line { flex: none; margin: 0; }
 
 /* ---- sheet 2: the bounties ---- */
 
@@ -483,12 +605,6 @@
 }
 .cn-empty-head { line-height: 1.2; color: #5a1d12; }
 
-.cn-foot {
-  flex: none;
-  display: flex;
-  justify-content: center;
-}
-
 /* ---- sheet 3: the perks ---- */
 
 .cn-perk-list { flex: 1; }
@@ -543,8 +659,10 @@
   .cn-id-title,
   .cn-empty-head { font-size: var(--t); }
   .cn-buttons .cn-btn { padding: 4px 6px; }
-  /* "CONSIGLIERE LV 5" is the longest rank line: smaller so it stays on one line. */
-  .cn-member .cn-id-rank { font-size: 6px; }
+  /* "CONSIGLIERE" is the longest rank: the small font, so it stays on one line. */
+  .cn-member .cn-id-rank { font-size: var(--t); }
+  .cn-tabs { gap: calc(2 * var(--px)); }
+  .cn-tab { min-width: calc(8 * var(--px)); padding: 0 var(--px); }
 }
 
 /* ---- the cutscene when bounties begin (media/catnipScene.js) ---- */

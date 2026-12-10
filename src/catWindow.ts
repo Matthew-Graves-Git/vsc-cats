@@ -66,6 +66,8 @@ export type CatnipPanelMessage =
   | { type: 'board'; board: BoardData; update?: boolean; page?: MenuPage; cutscene?: CatnipCutscene }
   /** `board`: a quest is on, so the bounty sheet lists its bounties. */
   | { type: 'menu'; page: MenuPage; board?: BoardData }
+  /** REFRESH: the member sheet and bounties updated in place; the sheet on top stays. */
+  | { type: 'refresh'; page?: MenuPage; board?: BoardData }
   /**
    * The perks as last seen (null: never), for the perks sheet. Never opens the folder; `show` turns
    * to the perks sheet if it is open (Test Catnip).
@@ -420,11 +422,11 @@ export class CatWindow {
       case 'mgAnswer':
         this.onTerminal({ type: m.type, answer: String(m.answer ?? '').slice(0, 4000) });
         break;
-      case 'catnipOpen':
       case 'catnipPayUp':
       case 'catnipClose':
         this.onCatnip({ type: m.type });
         break;
+      case 'catnipOpen': // refresh: TRY AGAIN asks Cat Bot afresh, not the kept menu
       case 'catnipPerks':
         this.onCatnip({ type: m.type, refresh: m.refresh === true });
         break;

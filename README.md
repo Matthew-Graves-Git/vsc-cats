@@ -24,7 +24,7 @@ Install **Cat Yoink** from the VS Code Marketplace, or download `cat-yoink-<vers
 
 Uses your installed Edge or Chrome (auto-detected, or set `catYoink.browserPath`). The login is kept in a private browser profile inside VS Code's extension storage, not in your normal browser. The browser's add-on downloads (Edge fetches an AI image model, video DRM, shopping and wallet data) are turned off and its caches are cleared at each start, so the profile stays around 20 MB.
 
-**Updates:** once a day Cat Yoink asks GitHub whether a newer release is out, and if so offers its download page. Install the new `.vsix` the same way; it replaces the old version. **Cat Yoink: Check for Updates** (also in the menu) checks right away, and `catYoink.checkForUpdates` turns the daily check off.
+**Updates:** once a day Cat Yoink asks GitHub whether a newer release is out. If one is, press **Update** and it downloads that release's `.vsix`, installs it over the old version and offers to reload the window; nothing is downloaded until you press it. **Cat Yoink: Check for Updates** (also in the menu) checks right away, and `catYoink.checkForUpdates` turns the daily check off.
 
 **Upgrading from 0.x:** the old builds were installed as `local.cat-yoink`, which VS Code treats as a separate extension. While it's still installed, the new version waits and offers **Move & Uninstall**. That moves your Discord login and downloaded GIFs over and uninstalls the old version; the catch count starts again from 0. Reload the window afterwards.
 
@@ -64,11 +64,11 @@ The first real minigame saves a copy of Discord's question dialog in the extensi
 
 Hover the window and click the catnip paw in its top-left corner. Catnip opens as an open kraft file folder with three sheets of paper in it. YOINK! is hidden while the folder is open.
 
-1. **The member:** the level's mafia member (a big picture), their name, your rank, level and time left. Cat Bot's replies show under it (a perk choice, a note, an error), along with its buttons. **BEGIN BOUNTIES** is the white one.
-2. **The bounties:** the mafia header, then a tile per bounty showing the cat it wants (or the member when it names no cat type) and how many you've caught out of how many (`n/n`). A finished bounty is ticked, and the optional reroll bounty is marked BONUS. Underneath, a row of 10 fish bones and a percentage show the whole quest's progress (main bounties only). **PAY UP** appears under it once every main bounty is done.
-3. **The perks:** your perks as Cat Bot last showed them, and when that was. They're kept, so this sheet doesn't run `/catnip`. The first time (nothing kept yet) or when you press **REFRESH**, Cat Yoink presses Cat Bot's View Perks for you. If you open View Perks in Discord yourself, the kept list updates too.
+1. **The member:** the level's mafia member (a big picture), their name, your rank (big) and time left. The level is the number on the member's tab. Cat Bot's replies show under it (a note, an error), along with its buttons. After you pay up, the perk choice takes over the whole paper (three cards, each with a **SELECT**); the perk you pick is added to the perks sheet straight away, then Cat Yoink presses View Perks to confirm it with Cat Bot's own list, and the folder returns to the member sheet. **BEGIN BOUNTIES** is the white one.
+2. **The bounties:** the mafia header, then a tile per bounty showing the cat it wants (or the member when it names no cat type) and how many you've caught out of how many (`n/n`). A finished bounty is ticked, and the optional reroll bounty is marked BONUS. Underneath, a row of 10 fish bones and a percentage show the whole quest's progress (main bounties only). The counts keep each bounty's original total: when Cat Bot only says how many are left, Cat Yoink works out how many you've done. The bounties' tab shows the cat that Pay Up takes with a white `3x` (how many) on its corner; once every main bounty is done it lights up, and pressing it on this sheet pays up.
+3. **The perks:** your perks as Cat Bot last showed them, and when that was. They're kept, so this sheet doesn't run `/catnip`. The first time (nothing kept yet) or when you press the perks tab (the refresh arrow) while this sheet is showing, Cat Yoink runs `/catnip` afresh: it updates the member sheet and the bounties as well as the perks (pressing Cat Bot's View Perks for you), without flipping you off the sheet you're on. If you open View Perks in Discord yourself, the kept list updates too.
 
-- **Flipping:** swipe sideways across the folder, scroll sideways on a trackpad, press ← / →, or click the **<** / **>** chips. In the frameless window, drag the wood around the folder to move the window.
+- **Flipping:** click a sheet's tab along the top of the folder, swipe sideways across the folder, scroll sideways on a trackpad, or press ← / →. In the frameless window, drag the wood around the folder to move the window.
 - **No quest running:** the paw runs `/catnip` and opens on the member sheet. The bounty sheet says NO BOUNTIES.
 - **Quest running:** after **Begin Bounties**, the paw opens on the bounty sheet without asking Discord. The member sheet is filled in from the stored quest.
 - **The cutscene:** pressing **Begin Bounties** plays that member's clips from `cat_mafia_three_clips/` (downloaded like the other GIFs). Two black boxes grow out from the centre, the lamp flickers on (`light_on`), and the member idles while a green terminal box types the line Cat Bot gives them. Click (or press Enter) while it types to show the rest of the line, and once it's done click to play `folder_up`; two black boxes close in from the top and bottom, and the bounty sheet fades in. If the clips aren't downloaded within a couple of seconds, the bounty sheet shows without it.
@@ -114,7 +114,7 @@ The menu also has one-click toggles for **Start with VS Code** (`catYoink.autoSt
 | `catYoink.browserPath` | auto | Edge/Chrome executable |
 | `catYoink.autoStart` | `true` | Open the window and start watching every time VS Code starts |
 | `catYoink.minimizeWithVSCode` | `true` | Windows: hide the cat window while its VS Code window is minimized, and bring it back when VS Code is restored |
-| `catYoink.checkForUpdates` | `true` | Once a day, check GitHub Releases for a newer version and offer its download page |
+| `catYoink.checkForUpdates` | `true` | Once a day, check GitHub Releases for a newer version and offer to download and install it |
 
 ## How the catch counter works
 

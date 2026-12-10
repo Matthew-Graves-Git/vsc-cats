@@ -23,6 +23,7 @@ export function testQuest(now: number, allDone = false): Quest {
     character: 'Whiskers',
     image: `${MAFIA}WhiskersII.png`,
     endsAt: now + (2 * 3600 + 41 * 60 + 7) * 1000,
+    cost: { type: 'Rickroll', amount: 3 },
     bounties: [
       { kind: 'any', total: 12, done: allDone ? 12 : 7, bonus: false },
       { kind: 'type', type: 'Gremlin', total: 4, done: allDone ? 4 : 1, bonus: false },

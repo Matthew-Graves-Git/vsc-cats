@@ -18,8 +18,13 @@ export type DiscordEvent =
   /** Cat Bot's "BONUS FINE CAT!" message with a Go! button. */
   | { kind: 'bonus'; id: string; text: string; mentionsMe: boolean }
   | { kind: 'bonusGone'; id: string }
-  /** Cat Bot's answer to our minigame submission (✅ win, ❌ wrong / too slow / not eligible). */
-  | { kind: 'minigameResult'; text: string; win: boolean }
+  /**
+   * Cat Bot's answer to a minigame submission (✅ win, ❌ wrong / too slow / not eligible). Losses
+   * are ephemeral, so ours. A win is public and may be another player's: Cat Bot mentions the
+   * winner without pinging (AllowedMentions.none()), so Discord doesn't mark it as mentioning us;
+   * `mentions` are the names it shows, for core to compare with ours.
+   */
+  | { kind: 'minigameResult'; text: string; win: boolean; mentionsMe?: boolean; mentions?: string[] }
   /**
    * Cat Bot started (or extended) a cat rain. `existing`: the newest rain message in the channel
    * when we attached was a start, so it was already raining.
@@ -1103,6 +1108,12 @@ export function observerScript(cfg: {
   const mentionsMe = (li: Element): boolean =>
     /mentioned/.test(li.className) || !!li.querySelector('[class*="mentioned"]');
 
+  /** The names of the users the message's own text mentions ("@matthewgraves_" -> "matthewgraves_"). */
+  const mentionNames = (li: Element): string[] =>
+    Array.from(partOf(li, 'content')?.querySelectorAll('[class*="mention"]') ?? [])
+      .map((n) => (n.textContent ?? '').trim().replace(/^@/, ''))
+      .filter(Boolean);
+
   // ---- catnip (Cat Bot's /catnip messages; src/catnip.ts reads what is scraped here) ----
 
   /** /catnip or one of its buttons was just used: Cat Bot's next ephemeral messages are its answer. */
@@ -1409,11 +1420,16 @@ export function observerScript(cfg: {
       return;
     }
     if (isBot && awaitingMinigame && !seen.has(id + ':result')) {
-      const win = isMinigameWin(text) && mentionsMe(li);
-      if (win || isMinigameLoss(text)) {
+      if (isMinigameWin(text)) {
+        // Maybe another player's win: keep waiting for ours; core decides whose it is.
+        seen.add(id + ':result');
+        emit({ kind: 'minigameResult', text: linesOf(li), win: true, mentionsMe: mentionsMe(li), mentions: mentionNames(li) });
+        return;
+      }
+      if (isMinigameLoss(text)) {
         seen.add(id + ':result');
         awaitingMinigame = false;
-        emit({ kind: 'minigameResult', text: linesOf(li), win });
+        emit({ kind: 'minigameResult', text: linesOf(li), win: false });
         return;
       }
     }

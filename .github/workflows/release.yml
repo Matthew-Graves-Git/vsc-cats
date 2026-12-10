@@ -69,7 +69,3 @@ jobs:
 
       # The same .vsix that went to the GitHub release, with the project's own vsce (package-lock.json).
       # Not on dry runs.
-      - name: Publish to Marketplace
-        if: github.event_name == 'push'
-        shell: bash
-        run: npx --no-install vsce publish --oidc --packagePath cat-yoink-*.vsix

@@ -141,6 +141,8 @@ export interface Quest {
   /** When Cat Bot levels the user down (ms since the epoch). */
   endsAt: number;
   bounties: Bounty[];
+  /** What Pay Up takes ("**Pay Up!** 3 Rickroll"), when Cat Bot's message showed it. */
+  cost?: { type: string; amount: number };
 }
 
 /** Emoji names (":gremlincat_p:") and pictographs, which the pixel font can't draw anyway. */
@@ -164,6 +166,11 @@ export function catType(name: string | undefined): string | undefined {
  * what is left, so it counts from there.
  */
 export function parseBounty(text: string, done: boolean, bonus = false): Bounty | undefined {
+  return readBounty(text, done, bonus)?.bounty;
+}
+
+/** parseBounty, and whether the number was what is left ("Catch 3 more ..."), not the total. */
+function readBounty(text: string, done: boolean, bonus: boolean): { bounty: Bounty; more: boolean } | undefined {
   const m = /Catch\s+(\d+)\s+(more\s+)?(?:(.+?)\s+)?(or rarer\s+)?cats?\b/i.exec(stripEmoji(text));
   if (!m) {
     return undefined;
@@ -180,7 +187,44 @@ export function parseBounty(text: string, done: boolean, bonus = false): Bounty 
   if (done) {
     b.done = b.total;
   }
-  return b;
+  return { bounty: b, more: !!m[2] };
+}
+
+const sameBounty = (a: Bounty, b: Bounty): boolean =>
+  a.kind === b.kind && a.bonus === b.bonus && (a.type ?? '').toLowerCase() === (b.type ?? '').toLowerCase();
+
+/**
+ * Cat Bot's bounty lines against the quest as we last knew it (`prev`, same level): "N more" is what
+ * is left, so the total stays the one first seen and done is total - N.
+ */
+function mergeBounties(read: { bounty: Bounty; more: boolean }[], prev?: Quest, level?: number): Bounty[] {
+  const pool = prev && prev.level === level ? [...prev.bounties] : [];
+  return read.map(({ bounty: b, more }) => {
+    const i = pool.findIndex((p) => sameBounty(p, b));
+    const p = i >= 0 ? pool.splice(i, 1)[0] : undefined;
+    if (!p) {
+      return b;
+    }
+    if (b.done >= b.total) {
+      return { ...b, total: p.total, done: p.total }; // ✅
+    }
+    if (more) {
+      const total = Math.max(p.total, b.total);
+      return { ...b, total, done: total - b.total };
+    }
+    return b; // "Catch N": nothing caught yet
+  });
+}
+
+/** "**Pay Up!** 3 :rickrollcat: Rickroll after completing your bounties" -> 3 Rickroll. */
+export function parseCost(view: CatnipView): Quest['cost'] {
+  const text = view.blocks.map((b) => b.text).join('\n');
+  const m = /Pay Up!?\**\s*([\d,]+)\s+(?::[\w~-]+:\s*)*([0-9A-Za-z-]+)/i.exec(text);
+  if (!m) {
+    return undefined;
+  }
+  const amount = Number(m[1].replace(/,/g, ''));
+  return amount > 0 ? { type: catType(m[2]) ?? m[2], amount } : undefined;
 }
 
 /** Discord's relative time ("in 22 minutes", "in an hour", "in a few seconds") -> ms from now. */
@@ -197,11 +241,13 @@ export function parseRelative(text: string | undefined): number | undefined {
 /**
  * The quest in an active Mafia view, or undefined (no bounties: the begin screen). `begunAt`: when
  * the user pressed Begin Bounties, which with "(3h total)" pins the end down better than "in 3 hours".
+ * `prev`: the stored quest, whose totals are kept when Cat Bot only says how many are left.
  */
-export function questFromView(view: CatnipView, now: number, begunAt?: number): Quest | undefined {
-  const bounties = view.bounties
-    .map((b) => parseBounty(b.text, b.done, b.bonus))
-    .filter((b): b is Bounty => !!b);
+export function questFromView(view: CatnipView, now: number, begunAt?: number, prev?: Quest): Quest | undefined {
+  const read = view.bounties
+    .map((b) => readBounty(b.text, b.done, b.bonus))
+    .filter((b): b is { bounty: Bounty; more: boolean } => !!b);
+  const bounties = mergeBounties(read, prev, view.level);
   if (!bounties.length || view.level === undefined) {
     return undefined;
   }
@@ -222,6 +268,7 @@ export function questFromView(view: CatnipView, now: number, begunAt?: number): 
     image: view.image,
     endsAt,
     bounties,
+    cost: parseCost(view) ?? (prev && prev.level === view.level ? prev.cost : undefined),
   };
 }
 
@@ -304,6 +351,8 @@ export interface BoardData {
   /** 0-100: the main bounties' catches so far, out of all they need (the bonus one is optional). */
   progress: number;
   payUp: boolean;
+  /** What Pay Up takes, for the bounty sheet's tab: the cat's picture and how many. */
+  cost?: { amount: number; label: string; image?: string; fallback?: string };
 }
 
 /** Cat Bot's picture of a cat type, next to the mafia picture we were shown. */
@@ -335,6 +384,12 @@ export function boardData(q: Quest): BoardData {
     }),
     progress: need ? Math.round((100 * got) / need) : 0,
     payUp: allDone(q),
+    cost: q.cost && {
+      amount: q.cost.amount,
+      label: q.cost.type,
+      image: CAT_TYPES.includes(q.cost.type) ? catIcon(q.cost.type) ?? spawnImage(q, q.cost.type) : undefined,
+      fallback: CAT_TYPES.includes(q.cost.type) ? spawnImage(q, q.cost.type) : undefined,
+    },
   };
 }
 
@@ -382,6 +437,21 @@ const SKIP_BUTTONS = /^(help|level breakdown|view perks)$/i;
 
 /** Cat Bot's View Perks button in a Mafia view. */
 export const isViewPerks = (label: string): boolean => /^\s*view perks\s*$/i.test(label);
+
+/** Cat Bot's Pay Up! button in a Mafia view. */
+export const isPayUp = (label: string): boolean => /^\s*pay up!?\s*$/i.test(label);
+
+/** Kept as Pay Up is pressed: who was paid and what it took, for the pay-up cutscene (to come). */
+export interface PayUpScene {
+  name?: string;
+  image?: string;
+  quote?: string;
+  level?: number;
+  rank?: string;
+  cost?: Quest['cost'];
+  /** When Pay Up was pressed (ms since the epoch). */
+  at: number;
+}
 
 const rarityOf = (emojis: string[]): string[] =>
   emojis.map((e) => e.replace(/^:|:$/g, '').toLowerCase()).filter((e) => RARITIES.includes(e));
@@ -483,6 +553,30 @@ export function menuPage(id: string, view: CatnipView, kind: ViewKind, last?: Me
       break;
   }
   return page;
+}
+
+/** A perk-choice card as the perk it adds: "Lucky Catcher (Uncommon)" is "Lucky Catcher". */
+export function perkFromChoice(card: NonNullable<MenuPage['cards']>[number]): PerkLine {
+  const name = card.heading.replace(new RegExp(`\\s*\\((${RARITIES.join('|')})\\)\\s*$`, 'i'), '').trim();
+  return { name: name || card.heading, rarities: card.rarities.slice(), desc: card.desc };
+}
+
+/**
+ * The kept perks with `perk` picked, as Cat Bot will list them: a perk already held gets the new
+ * rarity on its stack (rarest first, as Cat Bot shows them); its text stays until Cat Bot's own
+ * View Perks replaces the list. A new one goes at the end.
+ */
+export function addPerk(data: PerksData | null, perk: PerkLine, now: number): PerksData {
+  const perks = (data?.perks ?? []).map((p) => ({ ...p, rarities: p.rarities.slice() }));
+  const key = perk.name.trim().toLowerCase();
+  const held = perks.find((p) => p.name.trim().toLowerCase() === key);
+  if (held) {
+    held.rarities.push(...perk.rarities);
+    held.rarities.sort((a, b) => RARITIES.indexOf(b) - RARITIES.indexOf(a));
+  } else {
+    perks.push({ ...perk, rarities: perk.rarities.slice() });
+  }
+  return { perks, lines: [], savedAt: now };
 }
 
 /** The perks in a "Your Perks" view, for the perks sheet (and to keep). */

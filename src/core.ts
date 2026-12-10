@@ -13,6 +13,7 @@ import {
 } from './catWindow';
 import {
   addCatch,
+  addPerk,
   allDone,
   boardData,
   CatnipView,
@@ -20,9 +21,13 @@ import {
   isActive,
   mafiaKey,
   markDone,
+  isPayUp,
   isViewPerks,
   MenuPage,
   menuPage,
+  parseCost,
+  PayUpScene,
+  perkFromChoice,
   PerksData,
   perksData,
   Quest,
@@ -108,6 +113,10 @@ let sceneWait = false;
 const QUEST_KEY = 'catnipQuest';
 /** The perks as Cat Bot last showed them (PerksData), so the perks sheet needn't run /catnip. */
 const PERKS_KEY = 'catnipPerks';
+/** Cat Bot's Mafia menu as last seen with no quest on, so the paw needn't run /catnip every time. */
+const MENU_KEY = 'catnipMenu';
+/** A kept menu older than this is asked for again. */
+const MENU_MAX_AGE_MS = 24 * 3600e3;
 /** How long to wait for Cat Bot's answer to /catnip or one of its buttons. */
 const CATNIP_REPLY_MS = 15_000;
 /** A View Perks button this recent is pressed as it is; an older one gets a fresh /catnip first. */
@@ -116,9 +125,24 @@ const PERKS_BUTTON_MS = 5 * 60_000;
  * Why /catnip was run: 'open' (the paw, no quest) and 'begin' (a Begin button) show a running
  * quest on the bounty sheet and store it; 'payUp' (PAY UP) shows Cat Bot's menu on the member
  * sheet and leaves the stored progress alone; 'perks' (the perks sheet's fetch) presses View Perks
- * on the menu that comes back, and only the perks sheet shows anything.
+ * on the menu that comes back, and only the perks sheet shows anything; 'refresh' (REFRESH) does
+ * both: the menu and quest are updated in place (no sheet flips), then View Perks is pressed.
+ * 'paid': Cat Bot's Pay Up! was pressed (by 'payUp', on the menu that came back); its answer is on its way.
+ * 'picked': one of the perk choice's Select buttons was pressed (the perks are already updated here);
+ * Cat Bot's answer is refreshed into the folder, and its View Perks corrects the perks.
  */
-let catnipMode: 'open' | 'begin' | 'payUp' | 'perks' = 'open';
+let catnipMode: 'open' | 'begin' | 'payUp' | 'paid' | 'picked' | 'perks' | 'refresh' = 'open';
+/** The perk choice on the folder now: its cards say which perk a Select button picks. */
+let perkChoice: MenuPage | undefined;
+/** The kept perks as they were before a pick added to them, to put back if the pick didn't take. */
+let perksBeforePick: { data: PerksData | null } | undefined;
+/**
+ * Who was paid and what it took, as Pay Up was pressed: kept for the pay-up cutscene (to come).
+ * Only the next pay-up overwrites it.
+ */
+let catnipPaidFrom: PayUpScene | undefined;
+/** A button label (Begin Bounties) pressed on a kept menu whose message was gone: pressed on the fresh menu. */
+let pendingButton: string | undefined;
 /** The latest Mafia view's View Perks button, and when it was seen. */
 let perksButton: { id: string; index: number; label: string; at: number } | undefined;
 /** Test Catnip's perks (never stored). */
@@ -487,11 +511,7 @@ async function onDiscordEvent(e: DiscordEvent) {
       }
       return;
     case 'minigameResult':
-      if (bonus && bonus.stage !== 'offer') {
-        clearBonus();
-        panel.terminal({ type: 'result', text: e.text, win: e.win });
-      }
-      return;
+      return onMinigameResult(e);
     case 'rainStart':
       return startRain(!!e.existing);
     case 'rainEnd':
@@ -749,6 +769,30 @@ function onBonus(id: string, text: string, mentionsMe: boolean) {
   panel.terminal({ type: 'offer', text: cleanBonusText(text) });
 }
 
+/**
+ * Cat Bot's answer to a submission. A loss is ephemeral, so ours. A win is public and doesn't ping
+ * the winner, so it is ours if it names us; until we have learned our name, the first win after we
+ * submitted is taken to be ours.
+ */
+async function onMinigameResult(e: Extract<DiscordEvent, { kind: 'minigameResult' }>) {
+  if (!bonus || bonus.stage === 'offer') {
+    return;
+  }
+  let learned: string | undefined;
+  if (e.win && !e.mentionsMe && !e.mentions?.some(isMe)) {
+    const nameKnown = !!(ctx.globalState.get<string>('username') || ctx.globalState.get<string>('displayName'));
+    if (nameKnown || bonus.stage !== 'submitted') {
+      return; // somebody else's: keep waiting for ours
+    }
+    learned = e.mentions?.[0];
+  }
+  clearBonus();
+  panel.terminal({ type: 'result', text: e.text, win: e.win });
+  if (learned) {
+    await ctx.globalState.update('displayName', learned);
+  }
+}
+
 function clearBonus() {
   if (bonus?.timer) {
     clearTimeout(bonus.timer);
@@ -935,16 +979,30 @@ function testRain() {
 const storedQuest = (): Quest | undefined => ctx.globalState.get<Quest>(QUEST_KEY);
 const saveQuest = (q: Quest | undefined): Thenable<void> => ctx.globalState.update(QUEST_KEY, q);
 const storedPerks = (): PerksData | null => ctx.globalState.get<PerksData>(PERKS_KEY) ?? null;
+const storedMenu = (): { page: MenuPage; at: number } | undefined => ctx.globalState.get(MENU_KEY);
+const saveMenu = (page: MenuPage | undefined): Thenable<void> =>
+  ctx.globalState.update(MENU_KEY, page && { page, at: Date.now() });
 
 function onCatnipMessage(m: CatnipPageMessage) {
   switch (m.type) {
     case 'catnipOpen':
-      return catnipOpen();
+      return catnipOpen(m.refresh === true);
     case 'catnipPayUp':
       if (catnipTest) {
-        // Test screens never reach Discord: the folder as it would come back.
-        lastMafia = menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia');
-        return showFolder(lastMafia);
+        // Test screens never reach Discord: Pay Up as Cat Bot answers it (the perk pick of the
+        // new level), with the scene data kept as the real flow keeps it.
+        const q = testQuest;
+        catnipPaidFrom = {
+          name: lastMafia?.tab.name ?? q?.character,
+          image: lastMafia?.tab.image ?? q?.image,
+          quote: lastMafia?.tab.quote,
+          level: q?.level ?? lastMafia?.cover.level,
+          rank: q?.rank ?? lastMafia?.cover.rank,
+          cost: q?.cost,
+          at: Date.now(),
+        };
+        testQuest = undefined;
+        return showFolder(menuPage('test-page', TEST_PERK_CHOICE_VIEW, 'perkChoice', lastMafia));
       }
       return runCatnip('payUp');
     case 'catnipPerks':
@@ -958,11 +1016,15 @@ function onCatnipMessage(m: CatnipPageMessage) {
   }
 }
 
-/** The paw: the running quest's board, or Cat Bot's menu (/catnip) when none is running. */
-async function catnipOpen() {
+/**
+ * The paw: the running quest's board, or Cat Bot's menu when none is running. The menu is the kept
+ * one if it is under a day old; /catnip is only run when there is none, it is older, or `refresh`.
+ */
+async function catnipOpen(refresh = false) {
   catnipTest = false;
   testQuest = undefined;
   catnipMode = 'open';
+  pendingButton = undefined;
   panel.catnipPerks(storedPerks()); // the user's own (a Test Catnip screen may have shown others)
   const q = storedQuest();
   if (isActive(q, Date.now())) {
@@ -971,6 +1033,13 @@ async function catnipOpen() {
   }
   if (q) {
     await saveQuest(undefined); // its time ran out
+    await saveMenu(undefined); // and the level-down changes the menu
+  }
+  const menu = refresh ? undefined : storedMenu();
+  if (menu && Date.now() - menu.at < MENU_MAX_AGE_MS) {
+    lastMafia = menu.page;
+    showFolder(menu.page); // no round trip to Discord
+    return;
   }
   await runCatnip('open');
 }
@@ -991,6 +1060,10 @@ async function catnipPerks(refresh: boolean) {
   const kept = storedPerks();
   if (kept && !refresh) {
     panel.catnipPerks(kept);
+    return;
+  }
+  if (refresh) {
+    await runCatnip('refresh'); // everything afresh: the menu, the quest, then the perks
     return;
   }
   const b = perksButton;
@@ -1025,7 +1098,16 @@ async function runCatnip(mode: typeof catnipMode) {
 
 /** A folder button: presses Cat Bot's button; the answer comes back as a catnipView. */
 async function catnipButton(id: string, index: number, label: string) {
+  // A perk choice's Select: the picked perk joins the kept perks at once (Cat Bot's own list
+  // corrects it afterwards, in onCatnipView).
+  const card = perkChoice?.id === id ? perkChoice.cards?.find((c) => c.button?.index === index) : undefined;
   if (id.startsWith('test-')) {
+    if (card) {
+      testPerks = addPerk(testPerks, perkFromChoice(card), Date.now());
+      panel.catnipPerks(testPerks);
+      showFolder(lastMafia ?? menuPage('test-menu', TEST_BEGIN_VIEW, 'mafia'));
+      return;
+    }
     showFolder(
       menuPage(
         'test-note',
@@ -1045,22 +1127,85 @@ async function catnipButton(id: string, index: number, label: string) {
     catnipBegunAt = Date.now();
     catnipBegunFrom = lastMafia?.tab;
   }
+  if (card) {
+    perksBeforePick = { data: storedPerks() };
+    keepPerks(addPerk(perksBeforePick.data, perkFromChoice(card), Date.now()));
+    catnipMode = 'picked';
+  }
   catnipLoading();
   try {
     await browser.pressCatnipButton(id, index, label);
   } catch (err: any) {
+    if (card) {
+      undoPerkPick(); // the press never got there: Cat Bot never gave the perk
+    }
+    if (id === lastMafia?.id && catnipScreen === 'loading') {
+      // The kept Mafia menu's message is gone (Discord reloaded, or its buttons timed out): ask
+      // Cat Bot for a fresh one and press the same button there (onCatnipView).
+      pendingButton = label; // before asking: the reply may beat the await
+      await runCatnip(/^begin\b/i.test(label) ? 'begin' : 'open');
+      return;
+    }
     catnipError(String(err?.message ?? err));
   }
 }
 
+/** Keeps `data` as the user's perks and shows it on the perks sheet. */
+function keepPerks(data: PerksData | null) {
+  void ctx.globalState.update(PERKS_KEY, data ?? undefined);
+  panel.catnipPerks(data);
+}
+
+/** The perk pick didn't take: the perks go back to what they were. */
+function undoPerkPick() {
+  if (perksBeforePick) {
+    keepPerks(perksBeforePick.data);
+    perksBeforePick = undefined;
+  }
+  if (catnipMode === 'picked') {
+    catnipMode = 'open';
+  }
+}
+
 function onCatnipView(id: string, view: CatnipView) {
+  if (catnipMode === 'picked') {
+    // Cat Bot's answer to a perk's Select. A mafia menu is the usual one: it is refreshed into the
+    // folder, and View Perks gives the exact perks. Another choice or select menu means the pick
+    // didn't happen yet (a perk to replace): the perks go back. Anything else ("You got ..."):
+    // everything is asked for afresh.
+    const next = classify(view);
+    if (next === 'select' || next === 'perkChoice') {
+      undoPerkPick();
+    } else {
+      perksBeforePick = undefined; // the pick took
+      if (next === 'mafia') {
+        catnipMode = 'refresh';
+      } else if (next === 'perks') {
+        catnipMode = 'open';
+      } else {
+        catnipMode = 'open';
+        void runCatnip('refresh');
+        return;
+      }
+    }
+  }
+  if (catnipMode === 'paid') {
+    // Cat Bot's answer to Pay Up!: the quest is over unless it says the cats weren't there.
+    // TODO pay-up cutscene: play catnipPaidFrom here before showing the answer.
+    catnipMode = 'open';
+    const text = view.blocks.map((b) => b.text).join(' ');
+    if (!/not enough cats|don't have enough/i.test(text)) {
+      void saveQuest(undefined); // the paw must not bring the old board back
+    }
+    void saveMenu(undefined); // the menu from before the pay-up is out of date
+  }
   const kind = classify(view);
   if (kind === 'perks') {
     // Kept whoever asked (the perks sheet, or the user in Discord); only the perks sheet shows it.
     const data = perksData(view, Date.now());
     void ctx.globalState.update(PERKS_KEY, data);
     panel.catnipPerks(data);
-    if (catnipMode === 'perks') {
+    if (catnipMode === 'perks' || catnipMode === 'refresh') {
       catnipDone();
     }
     return;
@@ -1069,6 +1214,22 @@ function onCatnipView(id: string, view: CatnipView) {
     const pb = view.buttons.find((b) => !b.disabled && isViewPerks(b.label));
     perksButton = pb ? { id, index: pb.index, label: pb.label, at: Date.now() } : undefined;
     lastMafia = menuPage(id, view, kind, lastMafia);
+    if (pendingButton) {
+      // A button pressed on a kept menu that had expired: pressed on this fresh one instead.
+      const want = pendingButton.trim();
+      pendingButton = undefined;
+      const b = view.buttons.find((x) => !x.disabled && x.label.trim() === want);
+      if (b && browser) {
+        if (/^begin\b/i.test(want)) {
+          catnipBegunAt = Date.now();
+          catnipBegunFrom = lastMafia.tab;
+        }
+        catnipLoading();
+        browser.pressCatnipButton(id, b.index, b.label).catch((err: any) => catnipError(String(err?.message ?? err)));
+        return;
+      }
+      // not on the fresh menu (its state moved on): the fresh menu is shown below
+    }
     if (catnipMode === 'perks') {
       // The perks sheet's fetch: on to View Perks; the quest and member sheet stay as they are.
       if (!pb || !browser) {
@@ -1079,13 +1240,73 @@ function onCatnipView(id: string, view: CatnipView) {
       browser.pressCatnipButton(id, pb.index, pb.label).catch((err: any) => catnipError(String(err?.message ?? err)));
       return;
     }
-    const q = questFromView(view, Date.now(), catnipBegunAt);
+    const q = questFromView(view, Date.now(), catnipBegunAt, storedQuest());
+    if (catnipMode === 'payUp') {
+      // PAY UP: Cat Bot's own Pay Up! is pressed for the user, after keeping what the pay-up
+      // cutscene will need.
+      const pay = view.buttons.find((b) => isPayUp(b.label));
+      if (pay && !pay.disabled && browser) {
+        catnipPaidFrom = {
+          name: lastMafia.tab.name,
+          image: lastMafia.tab.image,
+          quote: lastMafia.tab.quote,
+          level: lastMafia.cover.level,
+          rank: lastMafia.cover.rank,
+          cost: q?.cost ?? parseCost(view) ?? storedQuest()?.cost,
+          at: Date.now(),
+        };
+        catnipMode = 'paid';
+        catnipLoading();
+        browser.pressCatnipButton(id, pay.index, pay.label).catch((err: any) => catnipError(String(err?.message ?? err)));
+        return;
+      }
+      // Pay Up! is greyed out: Cat Bot says a bounty is still open, whatever we counted. Its
+      // ticks win, and the board comes back without the lit tab.
+      catnipMode = 'open';
+      if (q) {
+        void saveQuest(q);
+        void saveMenu(undefined);
+        if (catnipScreen !== 'none') {
+          showBoard(q, lastMafia);
+        }
+        return;
+      }
+      // no bounties in the view: handled like any menu below
+    }
+    if (catnipMode === 'refresh') {
+      // REFRESH: the quest and member sheet are brought up to date where they are, then the perks.
+      // The quest is kept even when every bounty is done, so PAY UP shows as ready.
+      if (!q) {
+        if (storedQuest()) {
+          void saveQuest(undefined);
+        }
+        void saveMenu(lastMafia);
+      } else {
+        void saveQuest(q);
+        void saveMenu(undefined);
+      }
+      if (catnipScreen === 'none') {
+        catnipMode = 'open'; // closed meanwhile
+        return;
+      }
+      const active = storedQuest();
+      panel.catnip({ type: 'refresh', page: lastMafia, board: isActive(active, Date.now()) ? boardData(active) : undefined });
+      if (!pb || !browser) {
+        catnipError("Cat Bot's menu has no View Perks button.");
+        return;
+      }
+      catnipLoading();
+      browser.pressCatnipButton(id, pb.index, pb.label).catch((err: any) => catnipError(String(err?.message ?? err)));
+      return;
+    }
     if (!q) {
       if (storedQuest()) {
         void saveQuest(undefined); // no bounties: that quest is over (paid up or levelled down)
       }
+      void saveMenu(lastMafia); // kept: the paw shows it for a day without asking Cat Bot
     } else if ((catnipMode === 'open' || catnipMode === 'begin') && !allDone(q)) {
       void saveQuest(q);
+      void saveMenu(undefined); // a menu from before the quest no longer matches
       const begun = catnipMode === 'begin';
       catnipMode = 'open';
       if (catnipScreen !== 'none') {
@@ -1187,12 +1408,14 @@ async function showBoardAfterCutscene(q: Quest, page?: MenuPage, from?: MenuPage
 function showFolder(page: MenuPage) {
   clearTimeout(catnipTimer);
   catnipScreen = 'folder';
+  perkChoice = page.kind === 'perkChoice' ? page : undefined;
   const q = catnipTest ? testQuest : storedQuest();
   panel.catnip({ type: 'menu', page, board: isActive(q, Date.now()) ? boardData(q) : undefined });
 }
 
 /** The perks sheet's fetch is on: its wait and errors show there, not on the member sheet. */
-const perksSheet = (): { sheet?: 'perks' } => (catnipMode === 'perks' ? { sheet: 'perks' } : {});
+const perksSheet = (): { sheet?: 'perks' } =>
+  catnipMode === 'perks' || catnipMode === 'refresh' ? { sheet: 'perks' } : {};
 
 /**
  * The member sheet as it was before the perks sheet's fetch: the board (a quest is on, so notes
@@ -1219,6 +1442,11 @@ function catnipLoading() {
 }
 
 function catnipError(text: string) {
+  if (catnipMode === 'picked') {
+    // No answer to the pick (it may still have gone through): the perks stay as they are.
+    catnipMode = 'open';
+    perksBeforePick = undefined;
+  }
   const where = perksSheet();
   clearTimeout(catnipTimer);
   catnipScreen = 'folder'; // a note-like screen: a late answer may still replace it

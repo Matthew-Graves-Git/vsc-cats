@@ -1,11 +1,14 @@
 // Catnip inside the cat window: an open kraft folder on a wood board. The folder's back half fills
 // the window (the front half runs off screen past the spine), and in it are three sheets of paper:
-//   member   - the level's member (big picture), rank, level and time left; Cat Bot's replies and
+//   member   - the level's member (big picture), rank and time left; Cat Bot's replies and
 //              buttons under it (BEGIN BOUNTIES, a perk choice, a note, an error)
-//   bounties - the mafia header, a tile per bounty (its cat, done/total) and the quest's fish bar
-//   perks    - the perks as Cat Bot last showed them, with REFRESH
-// A swipe, a sideways trackpad scroll, the arrow keys or the < > chips flip the top sheet to the
-// next one; the folder itself stays put.
+//   bounties - a tile per bounty (its cat, done/total)
+//   perks    - the perks as Cat Bot last showed them
+// Each sheet has an index tab along the folder's top edge: the member's shows the level, the
+// bounties' the cat Pay Up takes (and, on its own sheet once every bounty is done, pays up), the
+// perks' is a refresh arrow (on its own sheet it refreshes the member, the bounties and the perks).
+// A tab, a swipe, a sideways trackpad scroll or the arrow keys flip the top sheet; the folder itself
+// stays put.
 //
 // When bounties begin, a board message may carry a cutscene (media/catnipScene.js) that plays over
 // the folder before the board shows.
@@ -13,7 +16,7 @@
 // Driven by { type: 'catnip', msg } panel messages (CatnipPanelMessage in src/catWindow.ts; the data
 // comes from src/catnip.ts, so nothing here knows Cat Bot's rules). Talks back with catnipButton /
 // catnipPayUp / catnipPerks / catnipOpen / catnipClose. The perks are kept by the extension: the
-// perks sheet asks for them once per open when it has none, and again only on REFRESH.
+// perks sheet asks for them once per open when it has none, and again only when its tab refreshes.
 (function () {
   const host = window.catYoink;
   const $ = (id) => document.getElementById(id);
@@ -33,15 +36,15 @@
   const setText = (els, text) => els.forEach((e) => (e.textContent = text));
   const memberPic = $('cnMemberPic');
   const memberName = $('cnMemberName');
+  const memberTitle = $('cnMemberTitle');
   const msgEl = $('cnMsg');
   const memberButtons = $('cnMemberButtons');
   const tilesEl = $('cnTiles');
   const emptyEl = $('cnEmpty');
-  const foot = $('cnFoot');
   const perkList = $('cnPerkList');
-  const refreshBtn = $('cnRefresh');
-  const prevBtn = $('cnTurnPrev');
-  const nextBtn = $('cnTurnNext');
+  const tabs = { member: $('cnTabMember'), bounties: $('cnTabBounty'), perks: $('cnTabPerks') };
+  const tabPic = $('cnTabPic');
+  const tabBadge = $('cnTabBadge');
   const term = $('term'); // the minigame terminal: while it is up, the arrow keys are its own
 
   const FLIP_MS = 240; // both halves of the flip (cn-fold-out, then cn-fold-in, in catnip.css)
@@ -60,6 +63,7 @@
   let perksAsked = false; // the perks sheet asked for them since the paw was pressed
   let endsAt = 0;
   let tickTimer = null;
+  let costKey = ''; // the pictures on the bounty tab now
 
   const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -133,6 +137,7 @@
     page = null;
     mafia = null;
     perksAsked = false;
+    setChoosing(false);
     msgEl.textContent = '';
     memberButtons.textContent = '';
     board = null;
@@ -170,7 +175,7 @@
 
   // ---- the flip ----
 
-  /** Puts sheet `which` on top; the others are hidden and out of the tab order. */
+  /** Puts sheet `which` on top (and raises its tab); the others are hidden and out of the tab order. */
   function place(which) {
     current = which;
     for (const name of ORDER) {
@@ -179,10 +184,13 @@
       s.classList.toggle('on', on);
       s.setAttribute('aria-hidden', String(!on));
       s.inert = !on;
+      tabs[name].classList.toggle('on', on);
+      if (on) {
+        tabs[name].setAttribute('aria-current', 'page');
+      } else {
+        tabs[name].removeAttribute('aria-current');
+      }
     }
-    const i = ORDER.indexOf(which);
-    prevBtn.hidden = i === 0;
-    nextBtn.hidden = i === ORDER.length - 1;
     if (which === 'perks') {
       onPerksShown();
     }
@@ -344,8 +352,25 @@
     e.preventDefault();
   });
 
-  nextBtn.addEventListener('click', () => userStep(1));
-  prevBtn.addEventListener('click', () => userStep(-1));
+  /**
+   * A tab was pressed: its sheet comes up. Pressed again on its own sheet, the bounty tab pays up
+   * (once every main bounty is done) and the perks tab refreshes; the member's does nothing.
+   */
+  function onTab(which) {
+    if (isClosed() || window.catScene.active()) {
+      return;
+    }
+    if (which !== current || flipping) {
+      turnTo(which);
+    } else if (which === 'bounties') {
+      if (board && board.payUp) {
+        host.send({ type: 'catnipPayUp' });
+      }
+    } else if (which === 'perks') {
+      refresh();
+    }
+  }
+  ORDER.forEach((name) => tabs[name].addEventListener('click', () => onTab(name)));
 
   // ---- countdown (on the member and bounty sheets) ----
 
@@ -387,6 +412,15 @@
 
   // ---- sheet 1: the member ----
 
+  /**
+   * The perk choice takes the whole paper (no member picture, rank or time): the three cards share
+   * its height. Anything else is the member again.
+   */
+  function setChoosing(on) {
+    sheets.member.classList.toggle('choosing', on);
+    memberTitle.textContent = on ? 'PICK A PERK' : 'MAFIA';
+  }
+
   /** Picture, name, rank and level: from Cat Bot's menu if it came, else from the stored quest. */
   function renderMember() {
     const t = (page && page.tab) || {};
@@ -402,7 +436,8 @@
     }
     memberName.textContent = caps(name);
     setText(rankEls, caps(rank));
-    setText(levelEls, level != null ? `LV ${level}` : '');
+    setText(levelEls, level != null ? String(level) : '?');
+    tabs.member.setAttribute('aria-label', level != null ? `Mafia member, level ${level}` : 'Mafia member');
   }
 
   function pips(rarities) {
@@ -449,10 +484,11 @@
 
   /** What went wrong, in red under the member; TRY AGAIN asks Cat Bot afresh. */
   function memberError(text) {
+    setChoosing(false);
     msgEl.textContent = '';
     msgEl.append(el('p', 'cn-line cn-note', text));
     memberButtons.textContent = '';
-    memberButtons.append(button('TRY AGAIN', () => host.send({ type: 'catnipOpen' })));
+    memberButtons.append(button('TRY AGAIN', () => host.send({ type: 'catnipOpen', refresh: true })));
     if (mafia) {
       memberButtons.append(button('BACK', () => renderMenu(mafia), 'alt'));
     }
@@ -466,8 +502,10 @@
     }
     renderMember();
 
+    const choosing = p.kind === 'perkChoice';
+    setChoosing(choosing);
     msgEl.textContent = '';
-    if (p.heading) {
+    if (p.heading && !choosing) { // the choice's heading is the sheet's title
       msgEl.append(el('h2', 'cn-paper-head', p.heading));
     }
     (p.lines || []).forEach((l) => msgEl.append(el('p', 'cn-line', l)));
@@ -508,12 +546,36 @@
     syncTick();
   }
 
-  /** A row per bounty (a photo of its cat; done/total, the type under it) and PAY UP; or NO BOUNTIES. */
+  /** The bounty tab: the cat Pay Up takes with "3x" over its corner; lit once every bounty is done. */
+  function renderCostTab() {
+    const cost = board && board.cost;
+    tabs.bounties.classList.toggle('ready', !!(board && board.payUp));
+    const what = cost ? `pay up ${cost.amount} ${cost.label} ${cost.amount === 1 ? 'cat' : 'cats'}` : '';
+    tabs.bounties.setAttribute('aria-label', cost ? `Bounties, ${what}` : 'Bounties');
+    tabs.bounties.title = cost ? what.charAt(0).toUpperCase() + what.slice(1) : 'Bounties';
+    tabBadge.hidden = !cost;
+    const key = cost ? `${cost.image || ''}|${cost.fallback || ''}` : '';
+    if (cost) {
+      tabBadge.textContent = `${cost.amount}x`;
+    }
+    if (key === costKey) {
+      return; // the same picture: a catch shouldn't redraw it
+    }
+    costKey = key;
+    tabPic.textContent = '';
+    if (cost && (cost.image || cost.fallback)) {
+      tabPic.append(picture(cost.image, cost.fallback));
+    } else {
+      tabPic.append(el('span', 'cn-tab-q', '?'));
+    }
+  }
+
+  /** A row per bounty (a photo of its cat; done/total, the type under it); or NO BOUNTIES. */
   function renderBounties() {
     tilesEl.textContent = '';
     emptyEl.hidden = !!board;
     tilesEl.hidden = !board;
-    foot.hidden = !(board && board.payUp);
+    renderCostTab();
     if (!board) {
       delete tilesEl.dataset.count;
       return;
@@ -536,13 +598,11 @@
     });
   }
 
-  $('cnPayUp').addEventListener('click', () => host.send({ type: 'catnipPayUp' }));
-
   // ---- sheet 3: the perks ----
 
   function renderPerks() {
     perkList.textContent = '';
-    refreshBtn.disabled = false;
+    tabs.perks.classList.remove('busy');
     if (!perks) {
       if (perks === null) {
         perkList.append(el('p', 'cn-line', 'No perks kept yet.'));
@@ -554,7 +614,7 @@
   }
 
   function perksBusy(text) {
-    refreshBtn.disabled = true;
+    tabs.perks.classList.add('busy');
     busyLine(perkList, text);
   }
 
@@ -573,11 +633,15 @@
     }
   }
 
-  refreshBtn.addEventListener('click', () => {
+  /** The perks tab, pressed on the perks sheet: everything is asked for afresh (not while it is). */
+  function refresh() {
+    if (tabs.perks.classList.contains('busy')) {
+      return;
+    }
     perksAsked = true;
     perksBusy();
     host.send({ type: 'catnipPerks', refresh: true });
-  });
+  }
 
   // ---- messages from the extension ----
 
@@ -595,6 +659,20 @@
       renderPerks();
       if (msg.show && !isClosed()) {
         turnTo('perks');
+      }
+      return;
+    }
+    if (msg.type === 'refresh') {
+      // REFRESH: the member and bounty sheets are redrawn where they are; no flip.
+      if (!isClosed()) {
+        const picked = page && page.kind === 'perkChoice'; // a perk was just chosen
+        setBoard(msg.board);
+        if (msg.page) {
+          renderMenu(msg.page);
+        }
+        if (picked && msg.page && msg.page.kind !== 'perkChoice') {
+          turnTo('member'); // the pick lands on the mafia sheet, wherever the user had flipped to
+        }
       }
       return;
     }

@@ -2,7 +2,7 @@
   "name": "cat-yoink",
   "displayName": "Cat Yoink",
   "description": "Watches a Discord channel for Cat Bot spawns and lets you yoink them from VS Code.",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "publisher": "matthewgraves",
   "repository": {
     "type": "git",
@@ -129,7 +129,7 @@
         "catYoink.checkForUpdates": {
           "type": "boolean",
           "default": true,
-          "description": "Once a day, check GitHub for a newer Cat Yoink release and offer its download page."
+          "description": "Once a day, check GitHub for a newer Cat Yoink release and offer to download and install it."
         }
       }
     },
